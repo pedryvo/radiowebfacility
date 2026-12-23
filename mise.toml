@@ -1,0 +1,21 @@
+[tools]
+rust = "stable"
+
+[env]
+RUST_LOG = "info,radiowebfacility=debug"
+
+[tasks.check]
+description = "Verifica formatação e lints com Clippy"
+run = "cargo fmt --check && cargo clippy --all-targets -- -D warnings"
+
+[tasks.test]
+description = "Executa a suíte de testes"
+run = "cargo test"
+
+[tasks.build]
+description = "Compila o binário em modo release"
+run = "cargo build --release"
+
+[tasks.run]
+description = "Executa o Web Rádio Studio em modo desenvolvimento"
+run = "cargo run"
