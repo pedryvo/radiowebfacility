@@ -10,7 +10,7 @@
 [![Status](https://img.shields.io/badge/status-active_dev-blue)](#-progress)
 [![Tooling](https://img.shields.io/badge/managed_by-mise-7c3aed)](https://mise.jdx.dev/)
 [![Platforms](https://img.shields.io/badge/platforms-Linux_(PipeWire_%2F_ALSA)-lightgrey)](#-building)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 _Go live over VPN in one click — real-time DSP mixer, MP3 encoder,<br>instant fuzzy library, and seamless Auto-DJ handoff._
 
@@ -107,4 +107,4 @@ Open **⚙ Config** in the top bar to switch between **Icecast2**, **Shoutcast v
 
 ## 📄 License
 
-Distributed under the [MIT License](LICENSE).
+Distributed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-or-later`).

@@ -10,7 +10,7 @@
 [![Status](https://img.shields.io/badge/status-em_desenvolvimento-blue)](#-progresso)
 [![Tooling](https://img.shields.io/badge/gerenciado_com-mise-7c3aed)](https://mise.jdx.dev/)
 [![Platforms](https://img.shields.io/badge/plataformas-Linux_(PipeWire_%2F_ALSA)-lightgrey)](#-compilando)
-[![License: MIT](https://img.shields.io/badge/licença-MIT-blue)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/licença-GPL--3.0--or--later-blue)](LICENSE)
 
 _Entre ao vivo pela VPN em um clique — mixer DSP em tempo real, encoder MP3,<br>buscador fuzzy instantâneo e transição automática com o Auto-DJ._
 
@@ -74,4 +74,4 @@ mise run run
 
 ## 📄 Licença
 
-Distribuído sob a licença [MIT](LICENSE).
+Distribuído sob a licença [GNU General Public License v3.0](LICENSE) (`GPL-3.0-or-later`).
