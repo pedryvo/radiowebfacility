@@ -75,6 +75,7 @@ pub struct AudioConfig {
     pub music_gain: f32,
     pub mic_muted: bool,
     pub music_muted: bool,
+    pub auto_ducking: bool,
 }
 
 impl Default for AudioConfig {
@@ -89,6 +90,7 @@ impl Default for AudioConfig {
             music_gain: 0.92,
             mic_muted: false,
             music_muted: false,
+            auto_ducking: true,
         }
     }
 }

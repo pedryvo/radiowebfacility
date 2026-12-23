@@ -64,6 +64,7 @@ pub struct MixerControls {
     pub mic_muted: AtomicBool,
     pub music_muted: AtomicBool,
     pub monitor_mic: AtomicBool,
+    pub auto_ducking: AtomicBool,
 }
 
 impl MixerControls {
@@ -74,6 +75,7 @@ impl MixerControls {
             mic_muted: AtomicBool::new(cfg.mic_muted),
             music_muted: AtomicBool::new(cfg.music_muted),
             monitor_mic: AtomicBool::new(cfg.monitor_mic),
+            auto_ducking: AtomicBool::new(cfg.auto_ducking),
         }
     }
 
@@ -190,6 +192,8 @@ impl AudioEngine {
                 const BLOCK_FRAMES: usize = 441; // 10ms @ 44.1kHz
                 const BLOCK_SAMPLES: usize = BLOCK_FRAMES * 2;
                 let mut next_tick = Instant::now();
+                let mut duck_env = 1.0f32;
+                let mut duck_hold_blocks: u32 = 0;
 
                 while !mix_shutdown.load(Ordering::Relaxed) {
                     next_tick += Duration::from_millis(10);
@@ -197,12 +201,13 @@ impl AudioEngine {
                     let mic_muted = mix_ctrl.mic_muted.load(Ordering::Relaxed);
                     let music_muted = mix_ctrl.music_muted.load(Ordering::Relaxed);
                     let monitor_mic = mix_ctrl.monitor_mic.load(Ordering::Relaxed);
+                    let auto_ducking = mix_ctrl.auto_ducking.load(Ordering::Relaxed);
                     let mic_g = if mic_muted {
                         0.0
                     } else {
                         gain_from_slider(mix_ctrl.mic_gain())
                     };
-                    let music_g = if music_muted {
+                    let base_music_g = if music_muted {
                         0.0
                     } else {
                         gain_from_slider(mix_ctrl.music_gain())
@@ -229,6 +234,30 @@ impl AudioEngine {
                         mus_buf[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
                         chunk.commit_all();
                     }
+
+                    // Calcula pico bruto do microfone para acionar auto-ducking
+                    let mut raw_mic_peak = 0.0f32;
+                    for i in 0..BLOCK_FRAMES {
+                        let idx_l = i * 2;
+                        let idx_r = idx_l + 1;
+                        raw_mic_peak = raw_mic_peak
+                            .max((mic_buf[idx_l] * mic_g).abs())
+                            .max((mic_buf[idx_r] * mic_g).abs());
+                    }
+
+                    if auto_ducking && !mic_muted && raw_mic_peak > 0.03 {
+                        duck_hold_blocks = 35; // ~350ms hold após parar de falar
+                    } else {
+                        duck_hold_blocks = duck_hold_blocks.saturating_sub(1);
+                    }
+                    let target_duck = if auto_ducking && duck_hold_blocks > 0 {
+                        0.28
+                    } else {
+                        1.0
+                    };
+                    let coeff = if target_duck < duck_env { 0.25 } else { 0.04 };
+                    duck_env += (target_duck - duck_env) * coeff;
+                    let music_g = base_music_g * duck_env;
 
                     let mut enc_out = [0.0f32; BLOCK_SAMPLES];
                     let mut mon_out = [0.0f32; BLOCK_SAMPLES];
