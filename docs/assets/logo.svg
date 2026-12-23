@@ -1,31 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 120" width="220" height="120">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
+    <linearGradient id="vibrantBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff0055"/>
+      <stop offset="50%" stop-color="#ff5e00"/>
+      <stop offset="100%" stop-color="#ffb800"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#ef4444"/>
-      <stop offset="100%" stop-color="#f97316"/>
+    <linearGradient id="innerGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.15"/>
     </linearGradient>
   </defs>
-  <rect width="220" height="120" rx="18" fill="url(#bg)"/>
-  <!-- Radio waves -->
-  <path d="M62 40 A34 34 0 0 0 62 80" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round" opacity="0.65"/>
-  <path d="M50 28 A48 48 0 0 0 50 92" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round" opacity="0.35"/>
-  <path d="M158 40 A34 34 0 0 1 158 80" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round" opacity="0.65"/>
-  <path d="M170 28 A48 48 0 0 1 170 92" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round" opacity="0.35"/>
-  <!-- Microphone capsule -->
-  <rect x="96" y="24" width="28" height="44" rx="14" fill="#f8fafc"/>
-  <line x1="103" y1="36" x2="117" y2="36" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round"/>
-  <line x1="103" y1="44" x2="117" y2="44" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round"/>
-  <line x1="103" y1="52" x2="117" y2="52" stroke="#94a3b8" stroke-width="2.5" stroke-linecap="round"/>
-  <!-- Mic stand -->
-  <path d="M88 54 A22 22 0 0 0 132 54" fill="none" stroke="#cbd5e1" stroke-width="3.5" stroke-linecap="round"/>
-  <line x1="110" y1="76" x2="110" y2="90" stroke="#cbd5e1" stroke-width="3.5" stroke-linecap="round"/>
-  <line x1="96" y1="90" x2="124" y2="90" stroke="#cbd5e1" stroke-width="3.5" stroke-linecap="round"/>
-  <!-- ON AIR badge -->
-  <rect x="148" y="12" width="58" height="20" rx="10" fill="url(#accent)"/>
-  <circle cx="159" cy="22" r="3.5" fill="#ffffff"/>
-  <text x="167" y="26" font-family="sans-serif" font-size="10" font-weight="bold" fill="#ffffff">LIVE</text>
+  <!-- Totally square background -->
+  <rect x="0" y="0" width="256" height="256" rx="0" fill="url(#vibrantBg)"/>
+  <rect x="0" y="0" width="256" height="256" rx="0" fill="url(#innerGlow)"/>
+
+  <!-- Electric cyan radio waves -->
+  <path d="M72 78 A68 68 0 0 0 72 162" fill="none" stroke="#00f5d4" stroke-width="10" stroke-linecap="round"/>
+  <path d="M46 56 A98 98 0 0 0 46 184" fill="none" stroke="#00f5d4" stroke-width="8" stroke-linecap="round" opacity="0.75"/>
+  <path d="M184 78 A68 68 0 0 1 184 162" fill="none" stroke="#00f5d4" stroke-width="10" stroke-linecap="round"/>
+  <path d="M210 56 A98 98 0 0 1 210 184" fill="none" stroke="#00f5d4" stroke-width="8" stroke-linecap="round" opacity="0.75"/>
+
+  <!-- Bold white studio microphone -->
+  <rect x="104" y="48" width="48" height="82" rx="24" fill="#ffffff"/>
+  <line x1="115" y1="72" x2="141" y2="72" stroke="#ff2a3c" stroke-width="5" stroke-linecap="round"/>
+  <line x1="115" y1="88" x2="141" y2="88" stroke="#ff2a3c" stroke-width="5" stroke-linecap="round"/>
+  <line x1="115" y1="104" x2="141" y2="104" stroke="#ff2a3c" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- Mic cradle & stand -->
+  <path d="M88 108 A40 40 0 0 0 168 108" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  <line x1="128" y1="148" x2="128" y2="178" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  <line x1="100" y1="178" x2="156" y2="178" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+
+  <!-- High-contrast ON AIR bar at bottom -->
+  <rect x="28" y="198" width="200" height="36" rx="0" fill="#0f172a"/>
+  <circle cx="62" cy="216" r="7" fill="#ff1e56"/>
+  <text x="80" y="224" font-family="sans-serif" font-size="22" font-weight="900" letter-spacing="2" fill="#ffffff">LIVE FM</text>
 </svg>

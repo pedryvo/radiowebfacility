@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="Web Rádio Studio — Консоль прямого эфира" width="220">
+<img src="docs/assets/logo.svg" alt="Web Rádio Studio — Консоль прямого эфира" width="160">
 
 # radiowebfacility
 

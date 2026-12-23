@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="Web Rádio Studio — Consola de Transmisión en Vivo" width="220">
+<img src="docs/assets/logo.svg" alt="Web Rádio Studio — Consola de Transmisión en Vivo" width="160">
 
 # radiowebfacility
 

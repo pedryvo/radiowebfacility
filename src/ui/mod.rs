@@ -96,6 +96,111 @@ pub fn draw_dot(ui: &mut egui::Ui, color: Color32, radius: f32) {
     ui.painter().circle_filled(rect.center(), radius, color);
 }
 
+/// Ícone quadrado chamativo do Web Rádio Studio (canto superior esquerdo).
+pub fn draw_square_app_icon(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let painter = ui.painter();
+
+    // Fundo totalmente quadrado com gradiente visual em 2 faixas vibrantes
+    painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(255, 42, 60));
+    let lower = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.center().y),
+        Pos2::new(rect.right(), rect.bottom()),
+    );
+    painter.rect_filled(lower, CornerRadius::ZERO, Color32::from_rgb(255, 115, 0));
+
+    let c = rect.center();
+    let r = size * 0.5;
+    // Ondas ciano neon
+    let wave_stroke = Stroke::new((size * 0.08).max(1.5), Color32::from_rgb(0, 245, 212));
+    painter.line_segment(
+        [
+            Pos2::new(c.x - r * 0.58, c.y - r * 0.35),
+            Pos2::new(c.x - r * 0.58, c.y + r * 0.25),
+        ],
+        wave_stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(c.x + r * 0.58, c.y - r * 0.35),
+            Pos2::new(c.x + r * 0.58, c.y + r * 0.25),
+        ],
+        wave_stroke,
+    );
+
+    // Cápsula do microfone em branco
+    let mic_rect = Rect::from_center_size(
+        Pos2::new(c.x, c.y - r * 0.12),
+        Vec2::new(size * 0.28, size * 0.44),
+    );
+    painter.rect_filled(
+        mic_rect,
+        CornerRadius::same((size * 0.14) as u8),
+        Color32::WHITE,
+    );
+
+    // Base escura inferior
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.bottom() - size * 0.20),
+        rect.max,
+    );
+    painter.rect_filled(bar, CornerRadius::ZERO, Color32::from_rgb(15, 23, 42));
+}
+
+/// Gera `IconData` 64x64 RGBA totalmente quadrado para a janela do aplicativo.
+pub fn app_icon_data() -> egui::IconData {
+    let size = 64usize;
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let t = (x + y) as f32 / (2.0 * size as f32);
+            // Gradiente vibrante: #ff0055 -> #ff5e00 -> #ffb800
+            let (mut r, mut g, mut b) = if t < 0.5 {
+                let k = t * 2.0;
+                (255.0, 94.0 * k, 85.0 * (1.0 - k))
+            } else {
+                let k = (t - 0.5) * 2.0;
+                (255.0, 94.0 + 90.0 * k, 0.0)
+            };
+
+            let dx = x as f32 - 32.0;
+            let dy = y as f32 - 26.0;
+            // Microfone branco central
+            let in_mic = dx.abs() <= 7.0 && dy.abs() <= 13.0;
+            // Ondas ciano neon
+            let dist = (dx * dx + dy * dy).sqrt();
+            let in_wave = (15.0..=18.5).contains(&dist) && dx.abs() > 9.0;
+            // Barra inferior escura
+            let in_bar = y >= 50;
+
+            if in_bar {
+                r = 15.0;
+                g = 23.0;
+                b = 42.0;
+            } else if in_mic {
+                r = 255.0;
+                g = 255.0;
+                b = 255.0;
+            } else if in_wave {
+                r = 0.0;
+                g = 245.0;
+                b = 212.0;
+            }
+
+            let idx = (y * size + x) * 4;
+            rgba[idx] = r as u8;
+            rgba[idx + 1] = g as u8;
+            rgba[idx + 2] = b as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: size as u32,
+        height: size as u32,
+    }
+}
+
 /// Ícone vetorial inline sem texto.
 pub fn inline_icon(ui: &mut egui::Ui, icon: VectorIcon, size: f32, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());

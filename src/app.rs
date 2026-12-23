@@ -14,8 +14,8 @@ use crate::library::{
 use crate::stream::{ConnectionState, StreamCommand, StreamTelemetry};
 use crate::ui::{
     ACCENT_BLUE, BG_CANVAS, TEXT_MUTED, VectorIcon, card_frame, configure_studio_style, draw_dot,
-    horizontal_led_vu, icon_button, inline_icon, mini_waveform, play_pause_circle_button,
-    sub_card_frame, toggle_pill, vertical_fader, vertical_led_vu,
+    draw_square_app_icon, horizontal_led_vu, icon_button, inline_icon, mini_waveform,
+    play_pause_circle_button, sub_card_frame, toggle_pill, vertical_fader, vertical_led_vu,
 };
 
 pub struct WebRadioApp {
@@ -155,6 +155,7 @@ impl eframe::App for WebRadioApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    draw_square_app_icon(ui, 26.0);
                     ui.label(
                         RichText::new("WEB RÁDIO STUDIO • PRO 2.4")
                             .strong()
