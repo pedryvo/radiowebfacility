@@ -47,8 +47,9 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    let title = format!("Web Rádio Studio • v{}", env!("CARGO_PKG_VERSION"));
     eframe::run_native(
-        "Web Rádio Studio • PRO 2.4",
+        &title,
         native_options,
         Box::new(move |_cc| {
             Ok(Box::new(WebRadioApp::new(

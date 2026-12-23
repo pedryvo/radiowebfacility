@@ -157,7 +157,7 @@ impl eframe::App for WebRadioApp {
                 ui.horizontal_centered(|ui| {
                     draw_square_app_icon(ui, 26.0);
                     ui.label(
-                        RichText::new("WEB RÁDIO STUDIO • PRO 2.4")
+                        RichText::new(format!("WEB RÁDIO STUDIO • v{}", env!("CARGO_PKG_VERSION")))
                             .strong()
                             .size(16.0)
                             .color(Color32::from_rgb(30, 41, 59)),
