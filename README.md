@@ -46,7 +46,7 @@ _Go live over VPN in one click — real-time DSP mixer, MP3 encoder,<br>instant 
 | Real-time DSP mixer & MP3 | ✅ | `cpal` capture/monitor, `symphonia` + `rubato` 44.1 kHz, `mp3lame-encoder` |
 | Fuzzy library & `AUTO` queue | ✅ | `lofty` metadata, `nucleo-matcher` (`Ctrl + P`), shuffle/repeat/reorder |
 | Desktop UI (`egui`) | ✅ | Live panel, LED VU meters, vertical faders, browser, player & settings |
-| Protocol integration tests | 🟡 | Unit tests for DSP/limiter; mock TCP server tests for protocols planned |
+| Protocol integration tests | ✅ | Unit tests for DSP/limiter + TCP mock servers for Icecast2 & Shoutcast v1/v2 |
 
 <sub>✅ done · 🟡 partial · ⏳ planned</sub>
 
@@ -60,7 +60,7 @@ Phase 2  Icecast2 & Shoutcast streaming .... ✅
 Phase 3  Real-time audio mixer & MP3 ....... ✅
 Phase 4  Fuzzy library & Auto-DJ queue ..... ✅
 Phase 5  Web Rádio Studio UI (egui) ........ ✅
-Phase 6  Protocol mocks & packaging ........ 🚧  ← we are here
+Phase 6  Protocol mocks & packaging ........ ✅  ← complete
 ```
 
 ---

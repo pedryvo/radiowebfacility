@@ -19,3 +19,12 @@ run = "cargo build --release"
 [tasks.run]
 description = "Executa o Web Rádio Studio em modo desenvolvimento"
 run = "cargo run"
+
+[tasks.install-desktop]
+description = "Instala o binário release e o atalho .desktop para o launcher"
+depends = ["build"]
+run = """
+install -Dm755 target/release/radiowebfacility ~/.local/bin/radiowebfacility
+install -Dm644 docs/assets/logo.svg ~/.local/share/icons/hicolor/scalable/apps/radiowebfacility.svg
+install -Dm644 packaging/radiowebfacility.desktop ~/.local/share/applications/radiowebfacility.desktop
+"""

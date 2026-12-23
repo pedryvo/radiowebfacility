@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Web Rádio Studio
+Comment=Estúdio de transmissão ao vivo para Icecast2 (VPN) e Shoutcast
+Exec=radiowebfacility
+Icon=radiowebfacility
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Music;
+Keywords=radio;icecast;shoutcast;streaming;broadcast;mixer;
+StartupWMClass=radiowebfacility

@@ -46,7 +46,7 @@ _Entre ao vivo pela VPN em um clique — mixer DSP em tempo real, encoder MP3,<b
 | Mixer DSP & encoder MP3 | ✅ | `cpal` captura/monitor, `symphonia` + `rubato` 44.1 kHz, `mp3lame-encoder` |
 | Biblioteca Fuzzy & fila `AUTO` | ✅ | Tags `lofty`, busca `nucleo-matcher` (`Ctrl + P`), shuffle/repeat |
 | Interface gráfica (`egui`) | ✅ | Painel Live, VU meters LED, faders verticais, navegador, player e config |
-| Testes de protocolo com mock | 🟡 | Testes unitários de DSP prontos; mocks TCP de protocolo planejados |
+| Testes de protocolo com mock | ✅ | Testes unitários de DSP + servidores TCP mock para Icecast2 e Shoutcast v1/v2 |
 
 <sub>✅ pronto · 🟡 parcial · ⏳ planejado</sub>
 
