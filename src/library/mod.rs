@@ -264,3 +264,47 @@ impl PlaylistQueue {
         self.items.iter().map(|t| t.duration_secs).sum()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(name: &str, artist: &str, title: &str, secs: u64) -> TrackMetadata {
+        TrackMetadata {
+            path: PathBuf::from(format!("/music/{name}")),
+            file_name: name.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: String::new(),
+            duration_secs: secs,
+        }
+    }
+
+    #[test]
+    fn fuzzy_search_matches_artist_and_title() {
+        let lib = vec![
+            track("01.mp3", "Rita Lee", "Mania de Voce", 255),
+            track("02.mp3", "Skank", "Vou Deixar", 246),
+            track("03.mp3", "Legiao Urbana", "Tempo Perdido", 302),
+        ];
+        let res = fuzzy_search(&lib, "mania rita");
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].artist, "Rita Lee");
+    }
+
+    #[test]
+    fn playlist_queue_reorder_and_advance() {
+        let mut q = PlaylistQueue::default();
+        q.enqueue(track("01.mp3", "A", "One", 100));
+        q.enqueue(track("02.mp3", "B", "Two", 200));
+        assert_eq!(q.current_index, Some(0));
+        assert_eq!(q.total_duration_secs(), 300);
+
+        q.move_down(0);
+        assert_eq!(q.current_index, Some(1));
+        assert_eq!(q.items[0].title, "Two");
+
+        let next = q.advance().unwrap();
+        assert_eq!(next.title, "Two"); // repeat=true volta para índice 0
+    }
+}
