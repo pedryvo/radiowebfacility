@@ -26,6 +26,8 @@ pub struct AudioTelemetry {
     pub duration_ms: AtomicU64,
     pub is_playing: AtomicBool,
     pub is_paused: AtomicBool,
+    pub ducking_active: AtomicBool,
+    pub seek_req_ms: AtomicU64,
     pub track_finished_seq: AtomicU64,
 }
 
@@ -40,6 +42,8 @@ impl Default for AudioTelemetry {
             duration_ms: AtomicU64::new(0),
             is_playing: AtomicBool::new(false),
             is_paused: AtomicBool::new(false),
+            ducking_active: AtomicBool::new(false),
+            seek_req_ms: AtomicU64::new(u64::MAX),
             track_finished_seq: AtomicU64::new(0),
         }
     }
@@ -47,8 +51,9 @@ impl Default for AudioTelemetry {
 
 impl AudioTelemetry {
     pub fn set_peak(atom: &AtomicU32, val: f32) {
+        let clamped = val.clamp(0.0, 1.0);
         let prev = f32::from_bits(atom.load(Ordering::Relaxed));
-        let next = if val > prev { val } else { prev * 0.92 };
+        let next = if clamped > prev { clamped } else { prev * 0.92 };
         atom.store(next.to_bits(), Ordering::Relaxed);
     }
 
@@ -102,6 +107,7 @@ pub enum PlayerCommand {
     PlayFile(PathBuf),
     TogglePause,
     Stop,
+    Seek(f32),
 }
 
 pub struct AudioEngine {
@@ -255,6 +261,9 @@ impl AudioEngine {
                     } else {
                         1.0
                     };
+                    mix_tel
+                        .ducking_active
+                        .store(auto_ducking && duck_hold_blocks > 0, Ordering::Relaxed);
                     let coeff = if target_duck < duck_env { 0.25 } else { 0.04 };
                     duck_env += (target_duck - duck_env) * coeff;
                     let music_g = base_music_g * duck_env;
@@ -345,6 +354,12 @@ impl AudioEngine {
     pub fn stop_playback(&self) {
         let _ = self.player_tx.send(PlayerCommand::Stop);
     }
+
+    pub fn seek_fraction(&self, frac: f32) {
+        let _ = self
+            .player_tx
+            .send(PlayerCommand::Seek(frac.clamp(0.0, 1.0)));
+    }
 }
 
 impl Drop for AudioEngine {
@@ -408,6 +423,7 @@ fn run_decoder_thread(
                         &mut prod,
                         &stop_c,
                         &pause_c,
+                        &tel_c.seek_req_ms,
                         &tel_c.elapsed_ms,
                         &tel_c.duration_ms,
                     ) {
@@ -436,6 +452,13 @@ fn run_decoder_thread(
                 telemetry.is_playing.store(false, Ordering::Relaxed);
                 telemetry.is_paused.store(false, Ordering::Relaxed);
                 telemetry.elapsed_ms.store(0, Ordering::Relaxed);
+            }
+            Ok(PlayerCommand::Seek(frac)) => {
+                let dur = telemetry.duration_ms.load(Ordering::Relaxed);
+                if dur > 0 {
+                    let target_ms = (dur as f32 * frac.clamp(0.0, 1.0)) as u64;
+                    telemetry.seek_req_ms.store(target_ms, Ordering::Relaxed);
+                }
             }
             Err(std_mpsc::RecvTimeoutError::Timeout) => {}
             Err(std_mpsc::RecvTimeoutError::Disconnected) => break,

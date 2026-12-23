@@ -9,7 +9,7 @@ use crate::audio::encoder::{gain_from_slider, linear_to_db};
 use crate::audio::{AudioEngine, AudioTelemetry, list_input_devices, list_output_devices};
 use crate::config::{AppConfig, ServerProfile, StreamProtocol};
 use crate::library::{
-    PlaylistQueue, TrackMetadata, format_mm_ss, fuzzy_search, list_subfolders, scan_library,
+    PlaylistQueue, TrackMetadata, format_mm_ss, fuzzy_search, list_audio_subfolders, scan_library,
 };
 use crate::stream::{ConnectionState, StreamCommand, StreamTelemetry};
 use crate::ui::{
@@ -164,17 +164,10 @@ impl eframe::App for WebRadioApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_button(
-                            ui,
-                            VectorIcon::Gear,
-                            26.0,
-                            self.show_settings,
-                            "Configurações",
-                        )
-                        .clicked()
-                        {
+                        if ui.button("Config").on_hover_text("Configurações").clicked() {
                             self.show_settings = !self.show_settings;
                         }
+                        inline_icon(ui, VectorIcon::Gear, 15.0, Color32::from_rgb(71, 85, 105));
 
                         ui.label(
                             RichText::new(format!(
@@ -228,12 +221,24 @@ impl eframe::App for WebRadioApp {
                                     draw_dot(ui, dot_col, 4.0);
                                     ui.label(
                                         RichText::new(telemetry_snapshot.state.label())
-                                            .small()
+                                            .size(11.5)
                                             .strong()
                                             .color(txt_col),
                                     );
                                 });
                             });
+
+                        let prof = self.config.active_profile();
+                        let prof_tag = if prof.protocol == StreamProtocol::Icecast2 {
+                            format!("{} • {}", prof.protocol.label(), prof.mount)
+                        } else {
+                            format!("{} • :{}", prof.protocol.label(), prof.port)
+                        };
+                        ui.label(
+                            RichText::new(prof_tag)
+                                .size(11.5)
+                                .color(Color32::from_rgb(71, 85, 105)),
+                        );
                     });
                 });
             });
@@ -249,15 +254,19 @@ impl eframe::App for WebRadioApp {
             )
             .show(ctx, |ui| {
                 // Card: Transmissão ao vivo
-                card_frame(ui).show(ui, |ui| {
+                let is_live = telemetry_snapshot.state.is_live();
+                let is_busy = matches!(
+                    telemetry_snapshot.state,
+                    ConnectionState::Connecting | ConnectionState::Reconnecting(_)
+                );
+                let mut live_frame = card_frame(ui);
+                if is_live {
+                    live_frame =
+                        live_frame.stroke(Stroke::new(1.8_f32, Color32::from_rgb(220, 38, 38)));
+                }
+                live_frame.show(ui, |ui| {
                     ui.label(RichText::new("Transmissão ao vivo").strong().size(13.5));
                     ui.add_space(6.0);
-
-                    let is_live = telemetry_snapshot.state.is_live();
-                    let is_busy = matches!(
-                        telemetry_snapshot.state,
-                        ConnectionState::Connecting | ConnectionState::Reconnecting(_)
-                    );
 
                     ui.horizontal(|ui| {
                         let badge_bg = if is_live {
@@ -302,33 +311,48 @@ impl eframe::App for WebRadioApp {
                     } else {
                         "ENTRAR AO VIVO"
                     };
-                    let btn =
-                        egui::Button::new(RichText::new(btn_label).strong().color(if is_live {
-                            Color32::from_rgb(185, 28, 28)
-                        } else {
-                            Color32::from_rgb(22, 101, 52)
-                        }))
-                        .min_size(egui::vec2(ui.available_width(), 36.0))
-                        .stroke(Stroke::new(
-                            1.5_f32,
-                            if is_live {
-                                Color32::from_rgb(220, 38, 38)
-                            } else {
-                                Color32::from_rgb(34, 197, 94)
-                            },
-                        ));
+                    let btn_fill = if is_live || is_busy {
+                        Color32::from_rgb(220, 38, 38)
+                    } else {
+                        Color32::from_rgb(22, 163, 74)
+                    };
+                    let btn = egui::Button::new(
+                        RichText::new(btn_label)
+                            .strong()
+                            .size(13.0)
+                            .color(Color32::WHITE),
+                    )
+                    .fill(btn_fill)
+                    .stroke(Stroke::NONE)
+                    .min_size(egui::vec2(ui.available_width(), 38.0));
 
                     if ui.add(btn).clicked() {
                         self.toggle_live(is_live || is_busy);
                     }
 
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
+                    let prof = self.config.active_profile();
+                    ui.label(
+                        RichText::new(format!(
+                            "Alvo: {} ({}:{} {})",
+                            prof.name, prof.host, prof.port, prof.mount
+                        ))
+                        .size(11.5)
+                        .color(Color32::from_rgb(71, 85, 105)),
+                    );
+
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         let status_txt = if is_live { "NO AR" } else { "OFFLINE" };
                         ui.label(
                             RichText::new(format!("STATUS: {status_txt}"))
-                                .small()
-                                .strong(),
+                                .size(11.5)
+                                .strong()
+                                .color(if is_live {
+                                    Color32::from_rgb(185, 28, 28)
+                                } else {
+                                    Color32::from_rgb(71, 85, 105)
+                                }),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let listeners = telemetry_snapshot
@@ -337,8 +361,9 @@ impl eframe::App for WebRadioApp {
                                 .unwrap_or_else(|| "—".to_string());
                             ui.label(
                                 RichText::new(format!("OUVINTES: {listeners}"))
-                                    .small()
-                                    .strong(),
+                                    .size(11.5)
+                                    .strong()
+                                    .color(Color32::from_rgb(71, 85, 105)),
                             );
                         });
                     });
@@ -383,17 +408,21 @@ impl eframe::App for WebRadioApp {
                                 ui.add_space(6.0);
                                 let mut muted =
                                     self.audio.controls.mic_muted.load(Ordering::Relaxed);
+                                let mic_label = if muted {
+                                    "MIC MUTADO (M)"
+                                } else {
+                                    "MIC ABERTO (M)"
+                                };
                                 let mute_btn = egui::Button::new(
-                                    RichText::new("MUTE").small().strong().color(if muted {
-                                        Color32::WHITE
-                                    } else {
-                                        Color32::BLACK
-                                    }),
+                                    RichText::new(mic_label)
+                                        .size(10.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
                                 )
                                 .fill(if muted {
                                     Color32::from_rgb(220, 38, 38)
                                 } else {
-                                    Color32::from_rgb(241, 245, 249)
+                                    Color32::from_rgb(22, 163, 74)
                                 });
                                 if ui.add(mute_btn).clicked() {
                                     muted = !muted;
@@ -410,7 +439,23 @@ impl eframe::App for WebRadioApp {
                         // Canal MÚSICA
                         sub_card_frame().show(&mut cols[1], |ui| {
                             ui.vertical_centered(|ui| {
-                                ui.label(RichText::new("MÚSICA").strong());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("MÚSICA").strong());
+                                    if self.audio.telemetry.ducking_active.load(Ordering::Relaxed) {
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(245, 158, 11))
+                                            .corner_radius(CornerRadius::same(4))
+                                            .inner_margin(egui::Margin::symmetric(5, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new("DUCK")
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .color(Color32::WHITE),
+                                                );
+                                            });
+                                    }
+                                });
                                 let mut gain = self.audio.controls.music_gain();
                                 let db = linear_to_db(gain_from_slider(gain));
                                 ui.label(
@@ -478,7 +523,29 @@ impl eframe::App for WebRadioApp {
                                 .store(duck, Ordering::Relaxed);
                             self.config.audio.auto_ducking = duck;
                         }
-                        ui.label(RichText::new("Auto-Duck (abaixar música ao falar)").small());
+                        ui.label(
+                            RichText::new("Auto-Duck (abaixar música ao falar)")
+                                .size(11.5)
+                                .color(Color32::from_rgb(71, 85, 105)),
+                        );
+                    });
+
+                    ui.add_space(4.0);
+                    let mut mon_mic = self.audio.controls.monitor_mic.load(Ordering::Relaxed);
+                    ui.horizontal(|ui| {
+                        toggle_pill(ui, &mut mon_mic);
+                        if mon_mic != self.audio.controls.monitor_mic.load(Ordering::Relaxed) {
+                            self.audio
+                                .controls
+                                .monitor_mic
+                                .store(mon_mic, Ordering::Relaxed);
+                            self.config.audio.monitor_mic = mon_mic;
+                        }
+                        ui.label(
+                            RichText::new("Ouvir meu mic no fone (Monitor)")
+                                .size(11.5)
+                                .color(Color32::from_rgb(71, 85, 105)),
+                        );
                     });
                 });
             });
@@ -538,9 +605,23 @@ impl eframe::App for WebRadioApp {
                         });
 
                     ui.add_space(4.0);
-                    // Breadcrumb clicável a partir da pasta raiz da biblioteca
+                    // Breadcrumb clicável + botão Voltar + Carregar pasta inteira
                     let mut next_folder: Option<PathBuf> = None;
+                    let mut load_whole_folder = false;
                     ui.horizontal_wrapped(|ui| {
+                        if self.current_folder != self.config.library_path
+                            && icon_button(
+                                ui,
+                                VectorIcon::Back,
+                                22.0,
+                                false,
+                                "Voltar uma pasta",
+                            )
+                            .clicked()
+                            && let Some(parent) = self.current_folder.parent()
+                        {
+                            next_folder = Some(parent.to_path_buf());
+                        }
                         if ui.small_button("Biblioteca").clicked() {
                             next_folder = Some(self.config.library_path.clone());
                         }
@@ -556,7 +637,31 @@ impl eframe::App for WebRadioApp {
                                 }
                             }
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("+ Carregar pasta na fila")
+                                .on_hover_text("Adiciona todas as faixas desta pasta na fila")
+                                .clicked()
+                            {
+                                load_whole_folder = true;
+                            }
+                        });
                     });
+                    if load_whole_folder {
+                        let was_empty = self.playlist.items.is_empty();
+                        let tracks: Vec<TrackMetadata> = self
+                            .library
+                            .iter()
+                            .filter(|t| t.path.starts_with(&self.current_folder))
+                            .cloned()
+                            .collect();
+                        for t in tracks {
+                            self.playlist.enqueue(t);
+                        }
+                        if was_empty && !self.audio.telemetry.is_playing.load(Ordering::Relaxed) {
+                            self.play_current_track();
+                        }
+                    }
                     if let Some(f) = next_folder {
                         self.current_folder = f;
                     }
@@ -570,16 +675,20 @@ impl eframe::App for WebRadioApp {
                         .max_height(browser_scroll_h)
                         .show(ui, |ui| {
                             if self.search_query.trim().is_empty() {
-                                // Navegação por pasta atual: subpastas + arquivos da pasta
-                                let subfolders = list_subfolders(&self.current_folder);
-                                for dir in subfolders {
+                                // Navegação por pasta atual: apenas subpastas que possuem áudio + arquivos da pasta
+                                let subfolders =
+                                    list_audio_subfolders(&self.current_folder, &self.library);
+                                for (dir, count) in &subfolders {
                                     let name = dir
                                         .file_name()
                                         .and_then(|n| n.to_str())
                                         .unwrap_or("Pasta");
                                     ui.horizontal(|ui| {
                                         inline_icon(ui, VectorIcon::Folder, 15.0, TEXT_MUTED);
-                                        if ui.selectable_label(false, name).clicked() {
+                                        if ui
+                                            .selectable_label(false, format!("{name} ({count})"))
+                                            .clicked()
+                                        {
                                             enter_folder = Some(dir.clone());
                                         }
                                     });
@@ -593,14 +702,13 @@ impl eframe::App for WebRadioApp {
                                     })
                                     .collect();
 
-                                if folder_tracks.is_empty()
-                                    && list_subfolders(&self.current_folder).is_empty()
-                                {
+                                if folder_tracks.is_empty() && subfolders.is_empty() {
                                     ui.label(
                                         RichText::new(
-                                            "Pasta vazia. Configure a pasta da biblioteca em Config.",
+                                            "Nenhuma faixa nesta pasta. Ajuste a pasta da biblioteca em Config.",
                                         )
-                                        .weak(),
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(100, 116, 139)),
                                     );
                                 }
 
@@ -727,12 +835,19 @@ impl eframe::App for WebRadioApp {
                             };
                             ui.label(RichText::new(title).strong().size(15.0));
                             ui.label(RichText::new(sub).small().weak());
-                            let progress = if duration_s > 0 {
-                                (elapsed_s as f32 / duration_s as f32).clamp(0.0, 1.0)
+                            let total_dur = self
+                                .playlist
+                                .current_track()
+                                .map(|c| duration_s.max(c.duration_secs))
+                                .unwrap_or(duration_s);
+                            let progress = if total_dur > 0 {
+                                (elapsed_s as f32 / total_dur as f32).clamp(0.0, 1.0)
                             } else {
                                 0.0
                             };
-                            mini_waveform(ui, progress, 280.0);
+                            if let Some(seek_frac) = mini_waveform(ui, progress, 280.0, total_dur) {
+                                self.audio.seek_fraction(seek_frac);
+                            }
                         });
 
                         ui.add_space(16.0);
@@ -803,24 +918,46 @@ impl eframe::App for WebRadioApp {
                     ui.separator();
 
                     let mut action: Option<QueueAction> = None;
+                    let next_idx = self.playlist.current_index.and_then(|cur| {
+                        if cur + 1 < self.playlist.items.len() {
+                            Some(cur + 1)
+                        } else if self.playlist.repeat && !self.playlist.items.is_empty() {
+                            Some(0)
+                        } else {
+                            None
+                        }
+                    });
                     egui::ScrollArea::vertical()
                         .id_salt("queue_scroll")
                         .max_height(ui.available_height() - 28.0)
                         .show(ui, |ui| {
+                            if self.playlist.items.is_empty() {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Fila vazia — adicione faixas com + acima ou clique em \"+ Carregar pasta na fila\".",
+                                    )
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(100, 116, 139)),
+                                );
+                            }
                             for (idx, item) in self.playlist.items.iter().enumerate() {
                                 let is_cur = self.playlist.current_index == Some(idx);
+                                let is_next = !is_cur && next_idx == Some(idx);
                                 ui.horizontal(|ui| {
                                     let prefix = if is_cur { ">" } else { " " };
+                                    let tag = if is_cur && is_playing {
+                                        " [NO AR]"
+                                    } else if is_next {
+                                        " [A SEGUIR]"
+                                    } else {
+                                        ""
+                                    };
                                     let text = format!(
-                                        "{prefix} {:02}. {} — {}{}",
+                                        "{prefix} {:02}. {} — {}{tag}",
                                         idx + 1,
                                         item.display_title(),
                                         item.formatted_duration(),
-                                        if is_cur && is_playing {
-                                            " [EM REPRODUÇÃO]"
-                                        } else {
-                                            ""
-                                        }
                                     );
                                     let mut rt = RichText::new(text);
                                     if is_cur {

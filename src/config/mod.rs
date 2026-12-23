@@ -106,10 +106,22 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         let home = directories::UserDirs::new()
-            .and_then(|u| {
-                u.audio_dir()
-                    .map(PathBuf::from)
-                    .or_else(|| Some(u.home_dir().to_path_buf()))
+            .map(|u| {
+                if let Some(audio) = u.audio_dir()
+                    && audio.exists()
+                {
+                    return audio.to_path_buf();
+                }
+                let h = u.home_dir();
+                let music = h.join("Music");
+                if music.exists() {
+                    return music;
+                }
+                let musica = h.join("Música");
+                if musica.exists() {
+                    return musica;
+                }
+                h.to_path_buf()
             })
             .unwrap_or_else(|| PathBuf::from("."));
 

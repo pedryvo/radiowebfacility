@@ -24,6 +24,7 @@ pub enum VectorIcon {
     Down,
     Close,
     Plus,
+    Back,
 }
 
 pub fn configure_studio_style(ctx: &egui::Context) {
@@ -409,6 +410,29 @@ fn paint_icon(painter: &egui::Painter, c: Pos2, r: f32, icon: VectorIcon, color:
                 stroke,
             );
         }
+        VectorIcon::Back => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.45, c.y),
+                    Pos2::new(c.x + r * 0.45, c.y),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.45, c.y),
+                    Pos2::new(c.x - r * 0.05, c.y - r * 0.38),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.45, c.y),
+                    Pos2::new(c.x - r * 0.05, c.y + r * 0.38),
+                ],
+                stroke,
+            );
+        }
     }
 }
 
@@ -606,12 +630,18 @@ pub fn toggle_pill(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     response
 }
 
-/// Desenha uma mini waveform de progresso para a faixa em reprodução.
-pub fn mini_waveform(ui: &mut egui::Ui, progress: f32, width: f32) {
-    let height = 22.0;
+/// Desenha uma mini waveform interativa (clicável/arrastável para Seek).
+pub fn mini_waveform(
+    ui: &mut egui::Ui,
+    progress: f32,
+    width: f32,
+    duration_secs: u64,
+) -> Option<f32> {
+    let height = 24.0;
     let bars = 48usize;
     let gap = 2.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
     let painter = ui.painter();
     let bar_w = ((width - gap * (bars as f32 - 1.0)) / bars as f32).max(1.5);
     let played_bars = (progress.clamp(0.0, 1.0) * bars as f32).round() as usize;
@@ -634,4 +664,22 @@ pub fn mini_waveform(ui: &mut egui::Ui, progress: f32, width: f32) {
         };
         painter.rect_filled(bar_rect, CornerRadius::same(1), color);
     }
+
+    if let Some(hover_pos) = response.hover_pos()
+        && duration_secs > 0
+    {
+        let frac = ((hover_pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        let hover_s = (duration_secs as f32 * frac) as u64;
+        response
+            .clone()
+            .on_hover_text(format!("Ir para {:02}:{:02}", hover_s / 60, hover_s % 60));
+    }
+
+    if (response.clicked() || response.drag_stopped())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let frac = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        return Some(frac);
+    }
+    None
 }

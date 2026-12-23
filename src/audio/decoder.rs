@@ -9,10 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+use symphonia::core::units::Time;
 use tracing::{debug, warn};
 
 pub const TARGET_SAMPLE_RATE: u32 = 44100;
@@ -22,6 +23,7 @@ pub fn decode_file_to_ring(
     prod: &mut Producer<f32>,
     stop_flag: &AtomicBool,
     pause_flag: &AtomicBool,
+    seek_req_ms: &AtomicU64,
     elapsed_ms: &AtomicU64,
     duration_ms: &AtomicU64,
 ) -> Result<bool> {
@@ -47,6 +49,12 @@ pub fn decode_file_to_ring(
     let track_id = track.id;
     let src_rate = track.codec_params.sample_rate.unwrap_or(TARGET_SAMPLE_RATE);
     let src_channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(2);
+    let tb_denom = track
+        .codec_params
+        .time_base
+        .map(|tb| tb.denom as u64)
+        .unwrap_or(TARGET_SAMPLE_RATE as u64)
+        .max(1);
 
     if let (Some(n_frames), Some(tb)) = (track.codec_params.n_frames, track.codec_params.time_base)
     {
@@ -93,6 +101,25 @@ pub fn decode_file_to_ring(
                 return Ok(false);
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let req_ms = seek_req_ms.swap(u64::MAX, Ordering::Relaxed);
+        if req_ms != u64::MAX {
+            let secs = req_ms / 1000;
+            let frac = (req_ms % 1000) as f64 / 1000.0;
+            if let Ok(seeked) = format.seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::new(secs, frac),
+                    track_id: Some(track_id),
+                },
+            ) {
+                decoder.reset();
+                resampler_in_l.clear();
+                resampler_in_r.clear();
+                total_samples_played = (seeked.actual_ts * TARGET_SAMPLE_RATE as u64) / tb_denom;
+                elapsed_ms.store(req_ms, Ordering::Relaxed);
+            }
         }
 
         let packet = match format.next_packet() {
