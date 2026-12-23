@@ -1,0 +1,542 @@
+use anyhow::Result;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, Stream, StreamConfig};
+use rtrb::RingBuffer;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc as std_mpsc};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc as tokio_mpsc;
+use tracing::{error, info, warn};
+
+use crate::audio::decoder::{TARGET_SAMPLE_RATE, decode_file_to_ring};
+use crate::audio::encoder::{gain_from_slider, run_encoder_loop, soft_limit};
+use crate::config::AudioConfig;
+
+pub mod decoder;
+pub mod encoder;
+
+#[derive(Debug)]
+pub struct AudioTelemetry {
+    pub mic_peak: AtomicU32,
+    pub music_peak: AtomicU32,
+    pub master_peak_l: AtomicU32,
+    pub master_peak_r: AtomicU32,
+    pub elapsed_ms: AtomicU64,
+    pub duration_ms: AtomicU64,
+    pub is_playing: AtomicBool,
+    pub is_paused: AtomicBool,
+    pub track_finished_seq: AtomicU64,
+}
+
+impl Default for AudioTelemetry {
+    fn default() -> Self {
+        Self {
+            mic_peak: AtomicU32::new(0.0f32.to_bits()),
+            music_peak: AtomicU32::new(0.0f32.to_bits()),
+            master_peak_l: AtomicU32::new(0.0f32.to_bits()),
+            master_peak_r: AtomicU32::new(0.0f32.to_bits()),
+            elapsed_ms: AtomicU64::new(0),
+            duration_ms: AtomicU64::new(0),
+            is_playing: AtomicBool::new(false),
+            is_paused: AtomicBool::new(false),
+            track_finished_seq: AtomicU64::new(0),
+        }
+    }
+}
+
+impl AudioTelemetry {
+    pub fn set_peak(atom: &AtomicU32, val: f32) {
+        let prev = f32::from_bits(atom.load(Ordering::Relaxed));
+        let next = if val > prev { val } else { prev * 0.92 };
+        atom.store(next.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn get_peak(atom: &AtomicU32) -> f32 {
+        f32::from_bits(atom.load(Ordering::Relaxed))
+    }
+}
+
+#[derive(Debug)]
+pub struct MixerControls {
+    pub mic_gain_pct: AtomicU32,
+    pub music_gain_pct: AtomicU32,
+    pub mic_muted: AtomicBool,
+    pub music_muted: AtomicBool,
+    pub monitor_mic: AtomicBool,
+}
+
+impl MixerControls {
+    pub fn from_config(cfg: &AudioConfig) -> Self {
+        Self {
+            mic_gain_pct: AtomicU32::new(cfg.mic_gain.to_bits()),
+            music_gain_pct: AtomicU32::new(cfg.music_gain.to_bits()),
+            mic_muted: AtomicBool::new(cfg.mic_muted),
+            music_muted: AtomicBool::new(cfg.music_muted),
+            monitor_mic: AtomicBool::new(cfg.monitor_mic),
+        }
+    }
+
+    pub fn mic_gain(&self) -> f32 {
+        f32::from_bits(self.mic_gain_pct.load(Ordering::Relaxed))
+    }
+
+    pub fn set_mic_gain(&self, pct: f32) {
+        self.mic_gain_pct
+            .store(pct.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn music_gain(&self) -> f32 {
+        f32::from_bits(self.music_gain_pct.load(Ordering::Relaxed))
+    }
+
+    pub fn set_music_gain(&self, pct: f32) {
+        self.music_gain_pct
+            .store(pct.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+pub enum PlayerCommand {
+    PlayFile(PathBuf),
+    TogglePause,
+    Stop,
+}
+
+pub struct AudioEngine {
+    pub telemetry: Arc<AudioTelemetry>,
+    pub controls: Arc<MixerControls>,
+    player_tx: std_mpsc::Sender<PlayerCommand>,
+    _mic_stream: Option<Stream>,
+    _monitor_stream: Option<Stream>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl AudioEngine {
+    pub fn start(cfg: &AudioConfig, net_audio_tx: tokio_mpsc::Sender<Vec<u8>>) -> Self {
+        let telemetry = Arc::new(AudioTelemetry::default());
+        let controls = Arc::new(MixerControls::from_config(cfg));
+        let shutdown = Arc::new(AtomicBool::new(false));
+
+        let (mic_prod, mut mic_cons) = RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 2);
+        let (music_prod, mut music_cons) = RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 4);
+        let (mut enc_prod, enc_cons) = RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 4);
+        let (mut mon_prod, mut mon_cons) = RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 2);
+
+        // 1. Captura de microfone via cpal
+        let mic_stream = match start_mic_capture(cfg.mic_device.as_deref(), mic_prod) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                warn!("Microfone indisponível: {err:#}");
+                None
+            }
+        };
+
+        // 2. Saída de monitoramento local via cpal
+        let monitor_stream = match start_monitor_output(cfg.monitor_device.as_deref(), move |out| {
+            let avail = mon_cons.slots().min(out.len());
+            if avail > 0
+                && let Ok(chunk) = mon_cons.read_chunk(avail)
+            {
+                let (s1, s2) = chunk.as_slices();
+                out[..s1.len()].copy_from_slice(s1);
+                out[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
+                chunk.commit_all();
+            }
+            for s in &mut out[avail..] {
+                *s = 0.0;
+            }
+        }) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                warn!("Saída de áudio local indisponível: {err:#}");
+                None
+            }
+        };
+
+        // 3. Thread do Decoder (Player)
+        let (player_tx, player_rx) = std_mpsc::channel::<PlayerCommand>();
+        let dec_tel = telemetry.clone();
+        let dec_shutdown = shutdown.clone();
+        std::thread::Builder::new()
+            .name("audio-decoder".into())
+            .spawn(move || {
+                run_decoder_thread(player_rx, music_prod, dec_tel, dec_shutdown);
+            })
+            .expect("spawn audio-decoder");
+
+        // 4. Thread do Encoder MP3
+        let enc_shutdown = shutdown.clone();
+        let bitrate = cfg.bitrate_kbps;
+        std::thread::Builder::new()
+            .name("mp3-encoder".into())
+            .spawn(move || {
+                run_encoder_loop(
+                    enc_cons,
+                    net_audio_tx,
+                    bitrate,
+                    TARGET_SAMPLE_RATE,
+                    enc_shutdown,
+                );
+            })
+            .expect("spawn mp3-encoder");
+
+        // 5. Thread do Mixer em tempo real (pacer de 10ms = 441 frames estéreo)
+        let mix_tel = telemetry.clone();
+        let mix_ctrl = controls.clone();
+        let mix_shutdown = shutdown.clone();
+        std::thread::Builder::new()
+            .name("dsp-mixer".into())
+            .spawn(move || {
+                const BLOCK_FRAMES: usize = 441; // 10ms @ 44.1kHz
+                const BLOCK_SAMPLES: usize = BLOCK_FRAMES * 2;
+                let mut next_tick = Instant::now();
+
+                while !mix_shutdown.load(Ordering::Relaxed) {
+                    next_tick += Duration::from_millis(10);
+
+                    let mic_muted = mix_ctrl.mic_muted.load(Ordering::Relaxed);
+                    let music_muted = mix_ctrl.music_muted.load(Ordering::Relaxed);
+                    let monitor_mic = mix_ctrl.monitor_mic.load(Ordering::Relaxed);
+                    let mic_g = if mic_muted {
+                        0.0
+                    } else {
+                        gain_from_slider(mix_ctrl.mic_gain())
+                    };
+                    let music_g = if music_muted {
+                        0.0
+                    } else {
+                        gain_from_slider(mix_ctrl.music_gain())
+                    };
+
+                    let mut mic_buf = [0.0f32; BLOCK_SAMPLES];
+                    let mic_avail = mic_cons.slots().min(BLOCK_SAMPLES);
+                    if mic_avail > 0
+                        && let Ok(chunk) = mic_cons.read_chunk(mic_avail)
+                    {
+                        let (s1, s2) = chunk.as_slices();
+                        mic_buf[..s1.len()].copy_from_slice(s1);
+                        mic_buf[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
+                        chunk.commit_all();
+                    }
+
+                    let mut mus_buf = [0.0f32; BLOCK_SAMPLES];
+                    let mus_avail = music_cons.slots().min(BLOCK_SAMPLES);
+                    if mus_avail > 0
+                        && let Ok(chunk) = music_cons.read_chunk(mus_avail)
+                    {
+                        let (s1, s2) = chunk.as_slices();
+                        mus_buf[..s1.len()].copy_from_slice(s1);
+                        mus_buf[s1.len()..s1.len() + s2.len()].copy_from_slice(s2);
+                        chunk.commit_all();
+                    }
+
+                    let mut enc_out = [0.0f32; BLOCK_SAMPLES];
+                    let mut mon_out = [0.0f32; BLOCK_SAMPLES];
+                    let mut mic_peak = 0.0f32;
+                    let mut mus_peak = 0.0f32;
+                    let mut master_l_peak = 0.0f32;
+                    let mut master_r_peak = 0.0f32;
+
+                    for i in 0..BLOCK_FRAMES {
+                        let idx_l = i * 2;
+                        let idx_r = idx_l + 1;
+
+                        let ml = mic_buf[idx_l] * mic_g;
+                        let mr = mic_buf[idx_r] * mic_g;
+                        let ul = mus_buf[idx_l] * music_g;
+                        let ur = mus_buf[idx_r] * music_g;
+
+                        mic_peak = mic_peak.max(ml.abs()).max(mr.abs());
+                        mus_peak = mus_peak.max(ul.abs()).max(ur.abs());
+
+                        let out_l = soft_limit(ml + ul);
+                        let out_r = soft_limit(mr + ur);
+
+                        master_l_peak = master_l_peak.max(out_l.abs());
+                        master_r_peak = master_r_peak.max(out_r.abs());
+
+                        enc_out[idx_l] = out_l;
+                        enc_out[idx_r] = out_r;
+
+                        mon_out[idx_l] = if monitor_mic { out_l } else { soft_limit(ul) };
+                        mon_out[idx_r] = if monitor_mic { out_r } else { soft_limit(ur) };
+                    }
+
+                    AudioTelemetry::set_peak(&mix_tel.mic_peak, mic_peak);
+                    AudioTelemetry::set_peak(&mix_tel.music_peak, mus_peak);
+                    AudioTelemetry::set_peak(&mix_tel.master_peak_l, master_l_peak);
+                    AudioTelemetry::set_peak(&mix_tel.master_peak_r, master_r_peak);
+
+                    if enc_prod.slots() >= BLOCK_SAMPLES
+                        && let Ok(mut chunk) = enc_prod.write_chunk(BLOCK_SAMPLES)
+                    {
+                        let (s1, s2) = chunk.as_mut_slices();
+                        s1.copy_from_slice(&enc_out[..s1.len()]);
+                        s2.copy_from_slice(&enc_out[s1.len()..]);
+                        chunk.commit_all();
+                    }
+
+                    if mon_prod.slots() >= BLOCK_SAMPLES
+                        && let Ok(mut chunk) = mon_prod.write_chunk(BLOCK_SAMPLES)
+                    {
+                        let (s1, s2) = chunk.as_mut_slices();
+                        s1.copy_from_slice(&mon_out[..s1.len()]);
+                        s2.copy_from_slice(&mon_out[s1.len()..]);
+                        chunk.commit_all();
+                    }
+
+                    let now = Instant::now();
+                    if next_tick > now {
+                        std::thread::sleep(next_tick - now);
+                    } else {
+                        next_tick = now;
+                    }
+                }
+            })
+            .expect("spawn dsp-mixer");
+
+        Self {
+            telemetry,
+            controls,
+            player_tx,
+            _mic_stream: mic_stream,
+            _monitor_stream: monitor_stream,
+            shutdown,
+        }
+    }
+
+    pub fn play_file(&self, path: PathBuf) {
+        let _ = self.player_tx.send(PlayerCommand::PlayFile(path));
+    }
+
+    pub fn toggle_pause(&self) {
+        let _ = self.player_tx.send(PlayerCommand::TogglePause);
+    }
+
+    pub fn stop_playback(&self) {
+        let _ = self.player_tx.send(PlayerCommand::Stop);
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+    }
+}
+
+fn run_decoder_thread(
+    rx: std_mpsc::Receiver<PlayerCommand>,
+    music_prod: rtrb::Producer<f32>,
+    telemetry: Arc<AudioTelemetry>,
+    shutdown: Arc<AtomicBool>,
+) {
+    let mut current_stop = Arc::new(AtomicBool::new(false));
+    let pause_flag = Arc::new(AtomicBool::new(false));
+    let mut active_worker: Option<std::thread::JoinHandle<()>> = None;
+
+    let (done_tx, done_rx) = std_mpsc::channel::<()>();
+    let (prod_back_tx, prod_back_rx) = std_mpsc::channel::<rtrb::Producer<f32>>();
+    let mut prod_slot = Some(music_prod);
+
+    while !shutdown.load(Ordering::Relaxed) {
+        while let Ok(()) = done_rx.try_recv() {
+            telemetry.is_playing.store(false, Ordering::Relaxed);
+            telemetry.track_finished_seq.fetch_add(1, Ordering::Relaxed);
+        }
+        while let Ok(p) = prod_back_rx.try_recv() {
+            prod_slot = Some(p);
+        }
+
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(PlayerCommand::PlayFile(path)) => {
+                current_stop.store(true, Ordering::Relaxed);
+                if let Some(handle) = active_worker.take() {
+                    let _ = handle.join();
+                }
+                while let Ok(p) = prod_back_rx.try_recv() {
+                    prod_slot = Some(p);
+                }
+
+                let Some(mut prod) = prod_slot.take() else {
+                    continue;
+                };
+
+                current_stop = Arc::new(AtomicBool::new(false));
+                pause_flag.store(false, Ordering::Relaxed);
+                telemetry.is_playing.store(true, Ordering::Relaxed);
+                telemetry.is_paused.store(false, Ordering::Relaxed);
+                telemetry.elapsed_ms.store(0, Ordering::Relaxed);
+
+                let stop_c = current_stop.clone();
+                let pause_c = pause_flag.clone();
+                let tel_c = telemetry.clone();
+                let done_c = done_tx.clone();
+                let back_c = prod_back_tx.clone();
+
+                let handle = std::thread::spawn(move || {
+                    match decode_file_to_ring(
+                        &path,
+                        &mut prod,
+                        &stop_c,
+                        &pause_c,
+                        &tel_c.elapsed_ms,
+                        &tel_c.duration_ms,
+                    ) {
+                        Ok(true) => {
+                            let _ = done_c.send(());
+                        }
+                        Ok(false) => {}
+                        Err(err) => {
+                            error!("Erro decodificando {}: {err:#}", path.display());
+                            let _ = done_c.send(());
+                        }
+                    }
+                    let _ = back_c.send(prod);
+                });
+
+                active_worker = Some(handle);
+            }
+            Ok(PlayerCommand::TogglePause) => {
+                let next = !pause_flag.load(Ordering::Relaxed);
+                pause_flag.store(next, Ordering::Relaxed);
+                telemetry.is_paused.store(next, Ordering::Relaxed);
+            }
+            Ok(PlayerCommand::Stop) => {
+                current_stop.store(true, Ordering::Relaxed);
+                pause_flag.store(false, Ordering::Relaxed);
+                telemetry.is_playing.store(false, Ordering::Relaxed);
+                telemetry.is_paused.store(false, Ordering::Relaxed);
+                telemetry.elapsed_ms.store(0, Ordering::Relaxed);
+            }
+            Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    current_stop.store(true, Ordering::Relaxed);
+    if let Some(handle) = active_worker {
+        let _ = handle.join();
+    }
+}
+
+pub fn list_input_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    host.input_devices()
+        .map(|devs| devs.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default()
+}
+
+pub fn list_output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    host.output_devices()
+        .map(|devs| devs.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default()
+}
+
+fn start_mic_capture(device_name: Option<&str>, mut prod: rtrb::Producer<f32>) -> Result<Stream> {
+    let host = cpal::default_host();
+    let device = if let Some(name) = device_name {
+        host.input_devices()?
+            .find(|d| d.name().ok().as_deref() == Some(name))
+            .or_else(|| host.default_input_device())
+    } else {
+        host.default_input_device()
+    }
+    .ok_or_else(|| anyhow::anyhow!("Nenhum microfone encontrado"))?;
+
+    let supported = device.default_input_config()?;
+    let channels = supported.channels() as usize;
+    let config: StreamConfig = supported.clone().into();
+    info!(
+        "Microfone ativo: {} ({} Hz, {} ch)",
+        device.name().unwrap_or_default(),
+        config.sample_rate.0,
+        channels
+    );
+
+    let err_fn = |err| error!("Erro no stream de microfone: {err}");
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => device.build_input_stream(
+            &config,
+            move |data: &[f32], _| push_mic_samples(data, channels, &mut prod),
+            err_fn,
+            None,
+        )?,
+        SampleFormat::I16 => device.build_input_stream(
+            &config,
+            move |data: &[i16], _| {
+                let floats: Vec<f32> = data.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
+                push_mic_samples(&floats, channels, &mut prod);
+            },
+            err_fn,
+            None,
+        )?,
+        _ => anyhow::bail!("Formato de amostra de microfone não suportado"),
+    };
+
+    stream.play()?;
+    Ok(stream)
+}
+
+fn push_mic_samples(data: &[f32], channels: usize, prod: &mut rtrb::Producer<f32>) {
+    let frames = data.len() / channels.max(1);
+    let needed = frames * 2;
+    if prod.slots() < needed {
+        return;
+    }
+    if let Ok(mut chunk) = prod.write_chunk(needed) {
+        let (s1, s2) = chunk.as_mut_slices();
+        let mut i = 0;
+        for out in s1.as_chunks_mut::<2>().0 {
+            let base = i * channels;
+            out[0] = data[base];
+            out[1] = if channels >= 2 {
+                data[base + 1]
+            } else {
+                data[base]
+            };
+            i += 1;
+        }
+        for out in s2.as_chunks_mut::<2>().0 {
+            let base = i * channels;
+            out[0] = data[base];
+            out[1] = if channels >= 2 {
+                data[base + 1]
+            } else {
+                data[base]
+            };
+            i += 1;
+        }
+        chunk.commit_all();
+    }
+}
+
+fn start_monitor_output<F>(device_name: Option<&str>, mut fill_fn: F) -> Result<Stream>
+where
+    F: FnMut(&mut [f32]) + Send + 'static,
+{
+    let host = cpal::default_host();
+    let device = if let Some(name) = device_name {
+        host.output_devices()?
+            .find(|d| d.name().ok().as_deref() == Some(name))
+            .or_else(|| host.default_output_device())
+    } else {
+        host.default_output_device()
+    }
+    .ok_or_else(|| anyhow::anyhow!("Nenhum dispositivo de saída encontrado"))?;
+
+    let config = StreamConfig {
+        channels: 2,
+        sample_rate: cpal::SampleRate(TARGET_SAMPLE_RATE),
+        buffer_size: cpal::BufferSize::Default,
+    };
+
+    let err_fn = |err| error!("Erro no stream de monitoramento: {err}");
+    let stream = device.build_output_stream(
+        &config,
+        move |data: &mut [f32], _| fill_fn(data),
+        err_fn,
+        None,
+    )?;
+    stream.play()?;
+    Ok(stream)
+}
