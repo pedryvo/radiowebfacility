@@ -64,10 +64,20 @@ impl Default for ServerProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MusicSourceMode {
+    #[default]
+    Player,
+    DesktopMix,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioConfig {
     pub mic_device: Option<String>,
     pub monitor_device: Option<String>,
+    pub desktop_monitor_device: Option<String>,
+    #[serde(default)]
+    pub source_mode: MusicSourceMode,
     pub monitor_mic: bool,
     pub bitrate_kbps: u32,
     pub sample_rate: u32,
@@ -83,6 +93,8 @@ impl Default for AudioConfig {
         Self {
             mic_device: None,
             monitor_device: None,
+            desktop_monitor_device: None,
+            source_mode: MusicSourceMode::Player,
             monitor_mic: false,
             bitrate_kbps: 192,
             sample_rate: 44100,

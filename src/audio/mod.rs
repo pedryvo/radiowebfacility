@@ -2,16 +2,18 @@ use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use rtrb::RingBuffer;
+use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc as std_mpsc};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc as tokio_mpsc;
 use tracing::{error, info, warn};
 
 use crate::audio::decoder::{TARGET_SAMPLE_RATE, decode_file_to_ring};
 use crate::audio::encoder::{gain_from_slider, run_encoder_loop, soft_limit};
-use crate::config::AudioConfig;
+use crate::config::{AudioConfig, MusicSourceMode};
 
 pub mod decoder;
 pub mod encoder;
@@ -70,6 +72,8 @@ pub struct MixerControls {
     pub music_muted: AtomicBool,
     pub monitor_mic: AtomicBool,
     pub auto_ducking: AtomicBool,
+    pub source_mode: AtomicU8,
+    pub desktop_monitor_device: Mutex<Option<String>>,
 }
 
 impl MixerControls {
@@ -81,7 +85,30 @@ impl MixerControls {
             music_muted: AtomicBool::new(cfg.music_muted),
             monitor_mic: AtomicBool::new(cfg.monitor_mic),
             auto_ducking: AtomicBool::new(cfg.auto_ducking),
+            source_mode: AtomicU8::new(match cfg.source_mode {
+                MusicSourceMode::Player => 0,
+                MusicSourceMode::DesktopMix => 1,
+            }),
+            desktop_monitor_device: Mutex::new(cfg.desktop_monitor_device.clone()),
         }
+    }
+
+    pub fn source_mode(&self) -> MusicSourceMode {
+        if self.source_mode.load(Ordering::Relaxed) == 1 {
+            MusicSourceMode::DesktopMix
+        } else {
+            MusicSourceMode::Player
+        }
+    }
+
+    pub fn set_source_mode(&self, mode: MusicSourceMode) {
+        self.source_mode.store(
+            match mode {
+                MusicSourceMode::Player => 0,
+                MusicSourceMode::DesktopMix => 1,
+            },
+            Ordering::Relaxed,
+        );
     }
 
     pub fn mic_gain(&self) -> f32 {
@@ -127,6 +154,8 @@ impl AudioEngine {
 
         let (mic_prod, mut mic_cons) = RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 2);
         let (music_prod, mut music_cons) = RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 4);
+        let (desktop_prod, mut desktop_cons) =
+            RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 4);
         let (mut enc_prod, enc_cons) = RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 4);
         let (mut mon_prod, mut mon_cons) = RingBuffer::<f32>::new(TARGET_SAMPLE_RATE as usize * 2);
 
@@ -188,6 +217,16 @@ impl AudioEngine {
             })
             .expect("spawn mp3-encoder");
 
+        // 4b. Thread de captura da Saída Geral do PC (PipeWire / PulseAudio monitor)
+        let desk_ctrl = controls.clone();
+        let desk_shutdown = shutdown.clone();
+        std::thread::Builder::new()
+            .name("desktop-capture".into())
+            .spawn(move || {
+                run_desktop_capture_thread(desktop_prod, desk_ctrl, desk_shutdown);
+            })
+            .expect("spawn desktop-capture");
+
         // 5. Thread do Mixer em tempo real (pacer de 10ms = 441 frames estéreo)
         let mix_tel = telemetry.clone();
         let mix_ctrl = controls.clone();
@@ -231,9 +270,15 @@ impl AudioEngine {
                     }
 
                     let mut mus_buf = [0.0f32; BLOCK_SAMPLES];
-                    let mus_avail = music_cons.slots().min(BLOCK_SAMPLES);
+                    let is_desktop_mix = mix_ctrl.source_mode() == MusicSourceMode::DesktopMix;
+                    let active_cons = if is_desktop_mix {
+                        &mut desktop_cons
+                    } else {
+                        &mut music_cons
+                    };
+                    let mus_avail = active_cons.slots().min(BLOCK_SAMPLES);
                     if mus_avail > 0
-                        && let Ok(chunk) = music_cons.read_chunk(mus_avail)
+                        && let Ok(chunk) = active_cons.read_chunk(mus_avail)
                     {
                         let (s1, s2) = chunk.as_slices();
                         mus_buf[..s1.len()].copy_from_slice(s1);
@@ -296,8 +341,21 @@ impl AudioEngine {
                         enc_out[idx_l] = out_l;
                         enc_out[idx_r] = out_r;
 
-                        mon_out[idx_l] = if monitor_mic { out_l } else { soft_limit(ul) };
-                        mon_out[idx_r] = if monitor_mic { out_r } else { soft_limit(ur) };
+                        // Se estiver capturando a Saída Geral do PC, não retorna ela para o monitor local (evita microfonia/eco)
+                        mon_out[idx_l] = if is_desktop_mix {
+                            if monitor_mic { soft_limit(ml) } else { 0.0 }
+                        } else if monitor_mic {
+                            out_l
+                        } else {
+                            soft_limit(ul)
+                        };
+                        mon_out[idx_r] = if is_desktop_mix {
+                            if monitor_mic { soft_limit(mr) } else { 0.0 }
+                        } else if monitor_mic {
+                            out_r
+                        } else {
+                            soft_limit(ur)
+                        };
                     }
 
                     AudioTelemetry::set_peak(&mix_tel.mic_peak, mic_peak);
@@ -482,6 +540,122 @@ pub fn list_output_devices() -> Vec<String> {
     host.output_devices()
         .map(|devs| devs.filter_map(|d| d.name().ok()).collect())
         .unwrap_or_default()
+}
+
+pub fn list_monitor_sources() -> Vec<String> {
+    let Ok(out) = Command::new("pactl")
+        .args(["list", "short", "sources"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .filter_map(|line| {
+            let name = line.split_whitespace().nth(1)?;
+            if name.ends_with(".monitor") {
+                Some(name.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn run_desktop_capture_thread(
+    mut prod: rtrb::Producer<f32>,
+    controls: Arc<MixerControls>,
+    shutdown: Arc<AtomicBool>,
+) {
+    let mut child: Option<Child> = None;
+    let mut active_dev = String::new();
+    let mut byte_buf = [0u8; 441 * 2 * 4]; // 10ms de f32le estéreo @ 44.1kHz
+
+    while !shutdown.load(Ordering::Relaxed) {
+        if controls.source_mode() != MusicSourceMode::DesktopMix {
+            if let Some(mut c) = child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            std::thread::sleep(Duration::from_millis(60));
+            continue;
+        }
+
+        let target_dev = controls
+            .desktop_monitor_device
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "@DEFAULT_MONITOR@".to_string());
+
+        if child.is_none() || active_dev != target_dev {
+            if let Some(mut c) = child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            active_dev = target_dev.clone();
+            match Command::new("parec")
+                .args([
+                    "-d",
+                    &target_dev,
+                    "--format=float32le",
+                    "--rate=44100",
+                    "--channels=2",
+                    "--raw",
+                    "--latency-msec=20",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(c) => {
+                    info!("Captura da Saída do PC iniciada: {target_dev}");
+                    child = Some(c);
+                }
+                Err(err) => {
+                    warn!("Falha ao iniciar parec ({target_dev}): {err}");
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+            }
+        }
+
+        if let Some(ref mut c) = child
+            && let Some(ref mut stdout) = c.stdout
+        {
+            match stdout.read_exact(&mut byte_buf) {
+                Ok(()) => {
+                    let samples_needed = byte_buf.len() / 4;
+                    if prod.slots() >= samples_needed
+                        && let Ok(mut chunk) = prod.write_chunk(samples_needed)
+                    {
+                        let (s1, s2) = chunk.as_mut_slices();
+                        for (idx, dst) in s1.iter_mut().chain(s2.iter_mut()).enumerate() {
+                            let off = idx * 4;
+                            *dst = f32::from_le_bytes([
+                                byte_buf[off],
+                                byte_buf[off + 1],
+                                byte_buf[off + 2],
+                                byte_buf[off + 3],
+                            ]);
+                        }
+                        chunk.commit_all();
+                    }
+                }
+                Err(_) => {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                    child = None;
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    }
+
+    if let Some(mut c) = child {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
 }
 
 fn start_mic_capture(device_name: Option<&str>, mut prod: rtrb::Producer<f32>) -> Result<Stream> {

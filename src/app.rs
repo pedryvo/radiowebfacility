@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 use crate::audio::encoder::{gain_from_slider, linear_to_db};
-use crate::audio::{AudioEngine, AudioTelemetry, list_input_devices, list_output_devices};
-use crate::config::{AppConfig, ServerProfile, StreamProtocol};
+use crate::audio::{
+    AudioEngine, AudioTelemetry, list_input_devices, list_monitor_sources, list_output_devices,
+};
+use crate::config::{AppConfig, MusicSourceMode, ServerProfile, StreamProtocol};
 use crate::library::{
     PlaylistQueue, TrackMetadata, format_mm_ss, fuzzy_search, list_audio_subfolders, scan_library,
 };
@@ -36,6 +38,7 @@ pub struct WebRadioApp {
     style_applied: bool,
     available_mics: Vec<String>,
     available_outputs: Vec<String>,
+    available_monitors: Vec<String>,
 }
 
 impl WebRadioApp {
@@ -49,6 +52,7 @@ impl WebRadioApp {
         let current_folder = config.library_path.clone();
         let available_mics = list_input_devices();
         let available_outputs = list_output_devices();
+        let available_monitors = list_monitor_sources();
 
         Self {
             config,
@@ -65,6 +69,7 @@ impl WebRadioApp {
             style_applied: false,
             available_mics,
             available_outputs,
+            available_monitors,
         }
     }
 
@@ -377,6 +382,35 @@ impl eframe::App for WebRadioApp {
                     ui.separator();
                     ui.add_space(4.0);
 
+                    // Seletor de fonte do canal 2: Player Principal ou Saída Geral do PC
+                    let mut source_mode = self.audio.controls.source_mode();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Fonte:").size(11.5).strong());
+                        if ui
+                            .selectable_label(source_mode == MusicSourceMode::Player, "Player")
+                            .clicked()
+                        {
+                            source_mode = MusicSourceMode::Player;
+                            self.audio.controls.set_source_mode(source_mode);
+                            self.config.audio.source_mode = source_mode;
+                        }
+                        if ui
+                            .selectable_label(
+                                source_mode == MusicSourceMode::DesktopMix,
+                                "Saída do PC",
+                            )
+                            .on_hover_text(
+                                "Captura o áudio geral do computador (PipeWire/PulseAudio)",
+                            )
+                            .clicked()
+                        {
+                            source_mode = MusicSourceMode::DesktopMix;
+                            self.audio.controls.set_source_mode(source_mode);
+                            self.config.audio.source_mode = source_mode;
+                        }
+                    });
+                    ui.add_space(4.0);
+
                     let mic_peak = AudioTelemetry::get_peak(&self.audio.telemetry.mic_peak);
                     let mus_peak = AudioTelemetry::get_peak(&self.audio.telemetry.music_peak);
                     let master_peak = AudioTelemetry::get_peak(&self.audio.telemetry.master_peak_l)
@@ -436,11 +470,13 @@ impl eframe::App for WebRadioApp {
                             });
                         });
 
-                        // Canal MÚSICA
+                        // Canal MÚSICA / SAÍDA DO PC
+                        let is_desktop = source_mode == MusicSourceMode::DesktopMix;
                         sub_card_frame().show(&mut cols[1], |ui| {
                             ui.vertical_centered(|ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("MÚSICA").strong());
+                                    let ch_title = if is_desktop { "SAÍDA PC" } else { "MÚSICA" };
+                                    ui.label(RichText::new(ch_title).strong());
                                     if self.audio.telemetry.ducking_active.load(Ordering::Relaxed) {
                                         egui::Frame::new()
                                             .fill(Color32::from_rgb(245, 158, 11))
@@ -495,7 +531,12 @@ impl eframe::App for WebRadioApp {
                                         .store(muted, Ordering::Relaxed);
                                     self.config.audio.music_muted = muted;
                                 }
-                                ui.label(RichText::new("Player Principal").small().weak());
+                                let sub_lbl = if is_desktop {
+                                    "Mix Geral do PC"
+                                } else {
+                                    "Player Principal"
+                                };
+                                ui.label(RichText::new(sub_lbl).small().weak());
                             });
                         });
                     });
@@ -1196,6 +1237,34 @@ impl eframe::App for WebRadioApp {
                                     );
                                 }
                             });
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Fonte Saída do PC:");
+                        let current_mon = self
+                            .config
+                            .audio
+                            .desktop_monitor_device
+                            .clone()
+                            .unwrap_or_else(|| "Saída padrão (@DEFAULT_MONITOR@)".to_string());
+                        egui::ComboBox::from_id_salt("desk_mon_select")
+                            .selected_text(current_mon)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.config.audio.desktop_monitor_device,
+                                    None,
+                                    "Saída padrão (@DEFAULT_MONITOR@)",
+                                );
+                                for dev in &self.available_monitors {
+                                    ui.selectable_value(
+                                        &mut self.config.audio.desktop_monitor_device,
+                                        Some(dev.clone()),
+                                        dev,
+                                    );
+                                }
+                            });
+                        *self.audio.controls.desktop_monitor_device.lock().unwrap() =
+                            self.config.audio.desktop_monitor_device.clone();
                     });
 
                     ui.horizontal(|ui| {
