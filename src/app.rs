@@ -1,0 +1,887 @@
+use chrono::Local;
+use eframe::egui::{self, Color32, CornerRadius, Key, RichText, Stroke};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
+
+use crate::audio::encoder::{gain_from_slider, linear_to_db};
+use crate::audio::{AudioEngine, AudioTelemetry, list_input_devices, list_output_devices};
+use crate::config::{AppConfig, ServerProfile, StreamProtocol};
+use crate::library::{PlaylistQueue, TrackMetadata, format_mm_ss, fuzzy_search, scan_library};
+use crate::stream::{ConnectionState, StreamCommand, StreamTelemetry};
+use crate::ui::{card_frame, horizontal_led_vu, vertical_fader, vertical_led_vu};
+
+pub struct WebRadioApp {
+    config: AppConfig,
+    audio: AudioEngine,
+    stream_cmd_tx: mpsc::Sender<StreamCommand>,
+    stream_telemetry: Arc<Mutex<StreamTelemetry>>,
+
+    library: Vec<TrackMetadata>,
+    current_folder: PathBuf,
+    search_query: String,
+    focus_search: bool,
+
+    playlist: PlaylistQueue,
+    last_finished_seq: u64,
+
+    show_settings: bool,
+    available_mics: Vec<String>,
+    available_outputs: Vec<String>,
+}
+
+impl WebRadioApp {
+    pub fn new(
+        config: AppConfig,
+        audio: AudioEngine,
+        stream_cmd_tx: mpsc::Sender<StreamCommand>,
+        stream_telemetry: Arc<Mutex<StreamTelemetry>>,
+    ) -> Self {
+        let library = scan_library(&config.library_path);
+        let current_folder = config.library_path.clone();
+        let available_mics = list_input_devices();
+        let available_outputs = list_output_devices();
+
+        Self {
+            config,
+            audio,
+            stream_cmd_tx,
+            stream_telemetry,
+            library,
+            current_folder,
+            search_query: String::new(),
+            focus_search: false,
+            playlist: PlaylistQueue::default(),
+            last_finished_seq: 0,
+            show_settings: false,
+            available_mics,
+            available_outputs,
+        }
+    }
+
+    fn play_current_track(&self) {
+        if let Some(track) = self.playlist.current_track() {
+            self.audio.play_file(track.path.clone());
+            let _ = self
+                .stream_cmd_tx
+                .try_send(StreamCommand::UpdateMetadata(track.display_title()));
+        }
+    }
+
+    fn toggle_live(&self, is_live: bool) {
+        if is_live {
+            let _ = self.stream_cmd_tx.try_send(StreamCommand::StopLive);
+        } else {
+            let profile = self.config.active_profile().clone();
+            let _ = self.stream_cmd_tx.try_send(StreamCommand::GoLive {
+                profile: Box::new(profile),
+                bitrate_kbps: self.config.audio.bitrate_kbps,
+                sample_rate: self.config.audio.sample_rate,
+            });
+        }
+    }
+
+    fn rescan_library(&mut self) {
+        self.library = scan_library(&self.config.library_path);
+        self.current_folder = self.config.library_path.clone();
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::P)) {
+            self.focus_search = true;
+        }
+        if !ctx.wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(Key::Space)) {
+                if self.audio.telemetry.is_playing.load(Ordering::Relaxed) {
+                    self.audio.toggle_pause();
+                } else {
+                    self.play_current_track();
+                }
+            }
+            if ctx.input(|i| i.key_pressed(Key::M)) {
+                let prev = self.audio.controls.mic_muted.load(Ordering::Relaxed);
+                self.audio
+                    .controls
+                    .mic_muted
+                    .store(!prev, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl eframe::App for WebRadioApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Mantém 30+ FPS suaves para os VU meters e cronômetro
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        self.handle_shortcuts(ctx);
+
+        // Avanço automático (Modo Automático / AUTO)
+        let seq = self
+            .audio
+            .telemetry
+            .track_finished_seq
+            .load(Ordering::Relaxed);
+        if seq != self.last_finished_seq {
+            self.last_finished_seq = seq;
+            if self.playlist.auto_mode && self.playlist.advance().is_some() {
+                self.play_current_track();
+            }
+        }
+
+        let telemetry_snapshot = self.stream_telemetry.lock().unwrap().clone();
+
+        // Tema claro fiel ao layout do Web Rádio Studio
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = Color32::from_rgb(238, 241, 246);
+        ctx.set_visuals(visuals);
+
+        // TOP BAR
+        egui::TopBottomPanel::top("top_bar")
+            .exact_height(46.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(248, 250, 253))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(218, 224, 232)))
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new("WEB RÁDIO STUDIO • PRO 2.4")
+                            .strong()
+                            .size(16.0)
+                            .color(Color32::from_rgb(30, 41, 59)),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("⚙ Config").clicked() {
+                            self.show_settings = !self.show_settings;
+                        }
+
+                        ui.label(
+                            RichText::new(format!(
+                                "{:.1} kHz / {} kbps",
+                                self.config.audio.sample_rate as f32 / 1000.0,
+                                self.config.audio.bitrate_kbps
+                            ))
+                            .color(Color32::from_rgb(100, 116, 139)),
+                        );
+
+                        ui.separator();
+                        let now = Local::now().format("%H:%M:%S").to_string();
+                        ui.label(
+                            RichText::new(now)
+                                .monospace()
+                                .strong()
+                                .color(Color32::from_rgb(51, 65, 85)),
+                        );
+
+                        ui.separator();
+                        let (dot_col, bg_col, txt_col) = match &telemetry_snapshot.state {
+                            ConnectionState::Streaming => (
+                                Color32::from_rgb(34, 197, 94),
+                                Color32::from_rgb(236, 253, 245),
+                                Color32::from_rgb(22, 101, 52),
+                            ),
+                            ConnectionState::Connecting | ConnectionState::Reconnecting(_) => (
+                                Color32::from_rgb(234, 179, 8),
+                                Color32::from_rgb(254, 249, 195),
+                                Color32::from_rgb(133, 77, 14),
+                            ),
+                            ConnectionState::Error(_) => (
+                                Color32::from_rgb(239, 68, 68),
+                                Color32::from_rgb(254, 226, 226),
+                                Color32::from_rgb(153, 27, 27),
+                            ),
+                            ConnectionState::Disconnected => (
+                                Color32::from_rgb(148, 163, 184),
+                                Color32::from_rgb(241, 245, 249),
+                                Color32::from_rgb(71, 85, 105),
+                            ),
+                        };
+
+                        egui::Frame::new()
+                            .fill(bg_col)
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("●").color(dot_col).size(10.0));
+                                    ui.label(
+                                        RichText::new(telemetry_snapshot.state.label())
+                                            .small()
+                                            .strong()
+                                            .color(txt_col),
+                                    );
+                                });
+                            });
+                    });
+                });
+            });
+
+        // PAINEL ESQUERDO (Transmissão ao vivo + Mixer de Áudio)
+        egui::SidePanel::left("left_panel")
+            .exact_width(275.0)
+            .resizable(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::same(10)))
+            .show(ctx, |ui| {
+                // Card: Transmissão ao vivo
+                card_frame(ui).show(ui, |ui| {
+                    ui.label(RichText::new("Transmissão ao vivo").strong().size(13.5));
+                    ui.add_space(6.0);
+
+                    let is_live = telemetry_snapshot.state.is_live();
+                    let is_busy = matches!(
+                        telemetry_snapshot.state,
+                        ConnectionState::Connecting | ConnectionState::Reconnecting(_)
+                    );
+
+                    ui.horizontal(|ui| {
+                        let badge_bg = if is_live {
+                            Color32::from_rgb(220, 38, 38)
+                        } else {
+                            Color32::from_rgb(148, 163, 184)
+                        };
+                        egui::Frame::new()
+                            .fill(badge_bg)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("● LIVE")
+                                        .strong()
+                                        .size(16.0)
+                                        .color(Color32::WHITE),
+                                );
+                            });
+
+                        let elapsed_secs = telemetry_snapshot
+                            .live_since
+                            .map(|t| t.elapsed().as_secs())
+                            .unwrap_or(0);
+                        let h = elapsed_secs / 3600;
+                        let m = (elapsed_secs % 3600) / 60;
+                        let s = elapsed_secs % 60;
+                        ui.label(
+                            RichText::new(format!("{h:02}:{m:02}:{s:02}"))
+                                .monospace()
+                                .strong()
+                                .size(22.0),
+                        );
+                    });
+
+                    ui.add_space(8.0);
+                    let btn_label = if is_live || is_busy {
+                        "● ENCERRAR AO VIVO"
+                    } else {
+                        "▶ ENTRAR AO VIVO"
+                    };
+                    let btn =
+                        egui::Button::new(RichText::new(btn_label).strong().color(if is_live {
+                            Color32::from_rgb(185, 28, 28)
+                        } else {
+                            Color32::from_rgb(22, 101, 52)
+                        }))
+                        .min_size(egui::vec2(ui.available_width(), 36.0))
+                        .stroke(Stroke::new(
+                            1.5_f32,
+                            if is_live {
+                                Color32::from_rgb(220, 38, 38)
+                            } else {
+                                Color32::from_rgb(34, 197, 94)
+                            },
+                        ));
+
+                    if ui.add(btn).clicked() {
+                        self.toggle_live(is_live || is_busy);
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let status_txt = if is_live { "NO AR" } else { "OFFLINE" };
+                        ui.label(
+                            RichText::new(format!("STATUS: {status_txt}"))
+                                .small()
+                                .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let listeners = telemetry_snapshot
+                                .listeners
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "—".to_string());
+                            ui.label(
+                                RichText::new(format!("OUVINTES: {listeners}"))
+                                    .small()
+                                    .strong(),
+                            );
+                        });
+                    });
+                });
+
+                ui.add_space(10.0);
+
+                // Card: MIXER DE ÁUDIO
+                card_frame(ui).show(ui, |ui| {
+                    ui.label(RichText::new("MIXER DE ÁUDIO").strong().size(13.5));
+                    ui.separator();
+                    ui.add_space(4.0);
+
+                    let mic_peak = AudioTelemetry::get_peak(&self.audio.telemetry.mic_peak);
+                    let mus_peak = AudioTelemetry::get_peak(&self.audio.telemetry.music_peak);
+                    let master_peak = AudioTelemetry::get_peak(&self.audio.telemetry.master_peak_l)
+                        .max(AudioTelemetry::get_peak(
+                            &self.audio.telemetry.master_peak_r,
+                        ));
+
+                    ui.columns(2, |cols| {
+                        // Canal VOZ
+                        cols[0].vertical_centered(|ui| {
+                            ui.label(RichText::new("VOZ").strong());
+                            let mut gain = self.audio.controls.mic_gain();
+                            let db = linear_to_db(gain_from_slider(gain));
+                            ui.label(
+                                RichText::new(format!("{db:.1} dB  {:.0}%", gain * 100.0)).small(),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                vertical_led_vu(ui, mic_peak, 165.0);
+                                ui.add_space(8.0);
+                                if vertical_fader(ui, &mut gain, 165.0).changed() {
+                                    self.audio.controls.set_mic_gain(gain);
+                                    self.config.audio.mic_gain = gain;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            let mut muted = self.audio.controls.mic_muted.load(Ordering::Relaxed);
+                            let mute_btn = egui::Button::new(
+                                RichText::new("MUTE").small().strong().color(if muted {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::BLACK
+                                }),
+                            )
+                            .fill(if muted {
+                                Color32::from_rgb(220, 38, 38)
+                            } else {
+                                Color32::from_rgb(241, 245, 249)
+                            });
+                            if ui.add(mute_btn).clicked() {
+                                muted = !muted;
+                                self.audio
+                                    .controls
+                                    .mic_muted
+                                    .store(muted, Ordering::Relaxed);
+                                self.config.audio.mic_muted = muted;
+                            }
+                            ui.label(RichText::new("Microfone 01").small().weak());
+                        });
+
+                        // Canal MÚSICA
+                        cols[1].vertical_centered(|ui| {
+                            ui.label(RichText::new("MÚSICA").strong());
+                            let mut gain = self.audio.controls.music_gain();
+                            let db = linear_to_db(gain_from_slider(gain));
+                            ui.label(
+                                RichText::new(format!("{db:.1} dB  {:.0}%", gain * 100.0)).small(),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                vertical_led_vu(ui, mus_peak, 165.0);
+                                ui.add_space(8.0);
+                                if vertical_fader(ui, &mut gain, 165.0).changed() {
+                                    self.audio.controls.set_music_gain(gain);
+                                    self.config.audio.music_gain = gain;
+                                }
+                            });
+                            ui.add_space(6.0);
+                            let mut muted = self.audio.controls.music_muted.load(Ordering::Relaxed);
+                            let mute_btn = egui::Button::new(
+                                RichText::new("MUTE").small().strong().color(if muted {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::BLACK
+                                }),
+                            )
+                            .fill(if muted {
+                                Color32::from_rgb(220, 38, 38)
+                            } else {
+                                Color32::from_rgb(241, 245, 249)
+                            });
+                            if ui.add(mute_btn).clicked() {
+                                muted = !muted;
+                                self.audio
+                                    .controls
+                                    .music_muted
+                                    .store(muted, Ordering::Relaxed);
+                                self.config.audio.music_muted = muted;
+                            }
+                            ui.label(RichText::new("Player Principal").small().weak());
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let m_db = linear_to_db(master_peak);
+                        ui.label(
+                            RichText::new(format!("MASTER: {m_db:.1} dB"))
+                                .small()
+                                .strong(),
+                        );
+                        let w = ui.available_width().max(60.0);
+                        horizontal_led_vu(ui, master_peak, w);
+                    });
+                });
+            });
+
+        // PAINEL CENTRAL DIREITO (Navegador de Arquivos + Player & Playlist)
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin::same(10)))
+            .show(ctx, |ui| {
+                // Card Superior: NAVEGADOR DE ARQUIVOS / FUZZY FINDER
+                card_frame(ui).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("NAVEGADOR DE ARQUIVOS / FUZZY FINDER")
+                                .strong()
+                                .size(13.5),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("↻ Atualizar").clicked() {
+                                self.rescan_library();
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+
+                    let search_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .desired_width(ui.available_width())
+                            .hint_text("🔍 Buscar música, artista ou pasta... (Ctrl + P)"),
+                    );
+                    if self.focus_search {
+                        search_resp.request_focus();
+                        self.focus_search = false;
+                    }
+
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("📁 {}", self.current_folder.display()))
+                            .small()
+                            .color(Color32::from_rgb(100, 116, 139)),
+                    );
+                    ui.separator();
+
+                    let results = fuzzy_search(&self.library, &self.search_query);
+                    let mut to_enqueue: Option<TrackMetadata> = None;
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("browser_scroll")
+                        .max_height(190.0)
+                        .show(ui, |ui| {
+                            if results.is_empty() {
+                                ui.label(
+                                    RichText::new(
+                                        "Nenhuma faixa encontrada. Configure a pasta da biblioteca em Config.",
+                                    )
+                                    .weak(),
+                                );
+                            }
+                            for track in results.into_iter().take(150) {
+                                ui.horizontal(|ui| {
+                                    ui.label("🎵");
+                                    if ui
+                                        .selectable_label(false, &track.file_name)
+                                        .double_clicked()
+                                    {
+                                        to_enqueue = Some(track.clone());
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("+").clicked() {
+                                                to_enqueue = Some(track.clone());
+                                            }
+                                            ui.label(
+                                                RichText::new(track.formatted_duration())
+                                                    .monospace()
+                                                    .small()
+                                                    .weak(),
+                                            );
+                                        },
+                                    );
+                                });
+                            }
+                        });
+
+                    if let Some(track) = to_enqueue {
+                        let was_empty = self.playlist.items.is_empty();
+                        self.playlist.enqueue(track);
+                        if was_empty && !self.audio.telemetry.is_playing.load(Ordering::Relaxed) {
+                            self.play_current_track();
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Card Inferior: PLAYER & PLAYLIST
+                card_frame(ui).show(ui, |ui| {
+                    ui.label(RichText::new("PLAYER & PLAYLIST").strong().size(13.5));
+                    ui.separator();
+
+                    let is_playing = self.audio.telemetry.is_playing.load(Ordering::Relaxed);
+                    let is_paused = self.audio.telemetry.is_paused.load(Ordering::Relaxed);
+                    let elapsed_s = self.audio.telemetry.elapsed_ms.load(Ordering::Relaxed) / 1000;
+                    let duration_s = self.audio.telemetry.duration_ms.load(Ordering::Relaxed) / 1000;
+
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            let (title, sub) = if let Some(cur) = self.playlist.current_track() {
+                                (
+                                    cur.display_title(),
+                                    format!(
+                                        "Álbum: {} • {} / {}",
+                                        if cur.album.is_empty() {
+                                            "—"
+                                        } else {
+                                            &cur.album
+                                        },
+                                        format_mm_ss(elapsed_s),
+                                        format_mm_ss(duration_s.max(cur.duration_secs))
+                                    ),
+                                )
+                            } else {
+                                ("Nenhuma faixa selecionada".to_string(), "00:00 / 00:00".to_string())
+                            };
+                            ui.label(RichText::new(title).strong().size(15.0));
+                            ui.label(RichText::new(sub).small().weak());
+                            let progress = if duration_s > 0 {
+                                (elapsed_s as f32 / duration_s as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(progress)
+                                    .desired_width(280.0)
+                                    .desired_height(6.0),
+                            );
+                        });
+
+                        ui.add_space(16.0);
+                        // Controles de transporte
+                        if ui.button("⏮").clicked() && self.playlist.previous().is_some() {
+                            self.play_current_track();
+                        }
+                        let play_icon = if is_playing && !is_paused {
+                            "⏸"
+                        } else {
+                            "▶"
+                        };
+                        if ui.button(RichText::new(play_icon).size(18.0)).clicked() {
+                            if is_playing {
+                                self.audio.toggle_pause();
+                            } else {
+                                self.play_current_track();
+                            }
+                        }
+                        if ui.button("⏹").clicked() {
+                            self.audio.stop_playback();
+                        }
+                        if ui.button("⏭").clicked() && self.playlist.advance().is_some() {
+                            self.play_current_track();
+                        }
+                        ui.toggle_value(&mut self.playlist.shuffle, "🔀");
+                        ui.toggle_value(&mut self.playlist.repeat, "🔁");
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.vertical(|ui| {
+                                ui.checkbox(&mut self.playlist.auto_mode, "AUTO");
+                                let label = if self.playlist.auto_mode {
+                                    "Modo Automático: Ativado"
+                                } else {
+                                    "Modo Automático: Manual"
+                                };
+                                ui.label(RichText::new(label).small().weak());
+                            });
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("FILA DE REPRODUÇÃO").small().strong());
+                    ui.separator();
+
+                    let mut action: Option<QueueAction> = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("queue_scroll")
+                        .max_height(ui.available_height() - 28.0)
+                        .show(ui, |ui| {
+                            for (idx, item) in self.playlist.items.iter().enumerate() {
+                                let is_cur = self.playlist.current_index == Some(idx);
+                                ui.horizontal(|ui| {
+                                    let prefix = if is_cur { "▶" } else { "  " };
+                                    let text = format!(
+                                        "{prefix} {:02}. {} — {}{}",
+                                        idx + 1,
+                                        item.display_title(),
+                                        item.formatted_duration(),
+                                        if is_cur && is_playing {
+                                            " [EM REPRODUÇÃO]"
+                                        } else {
+                                            ""
+                                        }
+                                    );
+                                    let mut rt = RichText::new(text);
+                                    if is_cur {
+                                        rt = rt.strong();
+                                    }
+                                    if ui.selectable_label(is_cur, rt).double_clicked() {
+                                        action = Some(QueueAction::PlayIdx(idx));
+                                    }
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("×").clicked() {
+                                                action = Some(QueueAction::Remove(idx));
+                                            }
+                                            if ui.small_button("▼").clicked() {
+                                                action = Some(QueueAction::Down(idx));
+                                            }
+                                            if ui.small_button("▲").clicked() {
+                                                action = Some(QueueAction::Up(idx));
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        });
+
+                    if let Some(act) = action {
+                        match act {
+                            QueueAction::PlayIdx(i) => {
+                                self.playlist.current_index = Some(i);
+                                self.play_current_track();
+                            }
+                            QueueAction::Remove(i) => self.playlist.remove(i),
+                            QueueAction::Up(i) => self.playlist.move_up(i),
+                            QueueAction::Down(i) => self.playlist.move_down(i),
+                        }
+                    }
+
+                    ui.separator();
+                    let next_name = self
+                        .playlist
+                        .next_track_preview()
+                        .map(|t| t.display_title())
+                        .unwrap_or_else(|| "—".to_string());
+                    ui.label(
+                        RichText::new(format!(
+                            "Total: {} faixas • {} • Próxima: {}",
+                            self.playlist.items.len(),
+                            format_mm_ss(self.playlist.total_duration_secs()),
+                            next_name
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                });
+            });
+
+        // MODAL DE CONFIGURAÇÕES (Servidores Icecast2/Shoutcast + VPN + Áudio)
+        if self.show_settings {
+            let mut open = self.show_settings;
+            egui::Window::new("Configurações — Servidor & Áudio")
+                .open(&mut open)
+                .resizable(true)
+                .default_width(480.0)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Perfil ativo:");
+                        egui::ComboBox::from_id_salt("profile_select")
+                            .selected_text(self.config.active_profile().name.clone())
+                            .show_ui(ui, |ui| {
+                                for (i, p) in self.config.profiles.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut self.config.active_profile_idx,
+                                        i,
+                                        &p.name,
+                                    );
+                                }
+                            });
+                        if ui.button("+ Novo Perfil").clicked() {
+                            self.config.profiles.push(ServerProfile::default());
+                            self.config.active_profile_idx = self.config.profiles.len() - 1;
+                        }
+                    });
+
+                    ui.separator();
+                    let profile = self.config.active_profile_mut();
+                    egui::Grid::new("server_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("Nome do Perfil:");
+                            ui.text_edit_singleline(&mut profile.name);
+                            ui.end_row();
+
+                            ui.label("Protocolo:");
+                            egui::ComboBox::from_id_salt("proto_select")
+                                .selected_text(profile.protocol.label())
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut profile.protocol,
+                                        StreamProtocol::Icecast2,
+                                        StreamProtocol::Icecast2.label(),
+                                    );
+                                    ui.selectable_value(
+                                        &mut profile.protocol,
+                                        StreamProtocol::ShoutcastV1,
+                                        StreamProtocol::ShoutcastV1.label(),
+                                    );
+                                    ui.selectable_value(
+                                        &mut profile.protocol,
+                                        StreamProtocol::ShoutcastV2,
+                                        StreamProtocol::ShoutcastV2.label(),
+                                    );
+                                });
+                            ui.end_row();
+
+                            ui.label("Host / IP (VPN):");
+                            ui.text_edit_singleline(&mut profile.host);
+                            ui.end_row();
+
+                            ui.label("Porta:");
+                            ui.add(egui::DragValue::new(&mut profile.port));
+                            ui.end_row();
+
+                            if profile.protocol == StreamProtocol::Icecast2 {
+                                ui.label("Mountpoint:");
+                                ui.text_edit_singleline(&mut profile.mount);
+                                ui.end_row();
+                            } else if profile.protocol == StreamProtocol::ShoutcastV2 {
+                                ui.label("Stream ID (sid):");
+                                ui.add(egui::DragValue::new(&mut profile.stream_id));
+                                ui.end_row();
+                            }
+
+                            ui.label("Usuário Source:");
+                            ui.text_edit_singleline(&mut profile.username);
+                            ui.end_row();
+
+                            ui.label("Senha Source:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut profile.password).password(true),
+                            );
+                            ui.end_row();
+
+                            ui.label("Nome da Rádio:");
+                            ui.text_edit_singleline(&mut profile.station_name);
+                            ui.end_row();
+
+                            ui.label("Gênero:");
+                            ui.text_edit_singleline(&mut profile.genre);
+                            ui.end_row();
+                        });
+
+                    ui.separator();
+                    ui.label(RichText::new("Áudio & Biblioteca").strong());
+                    let mut lib_str = self.config.library_path.to_string_lossy().to_string();
+                    ui.horizontal(|ui| {
+                        ui.label("Pasta de Músicas:");
+                        if ui.text_edit_singleline(&mut lib_str).changed() {
+                            self.config.library_path = PathBuf::from(&lib_str);
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Microfone:");
+                        let current_mic = self
+                            .config
+                            .audio
+                            .mic_device
+                            .clone()
+                            .unwrap_or_else(|| "Padrão do sistema".to_string());
+                        egui::ComboBox::from_id_salt("mic_select")
+                            .selected_text(current_mic)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.config.audio.mic_device,
+                                    None,
+                                    "Padrão do sistema",
+                                );
+                                for dev in &self.available_mics {
+                                    ui.selectable_value(
+                                        &mut self.config.audio.mic_device,
+                                        Some(dev.clone()),
+                                        dev,
+                                    );
+                                }
+                            });
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Saída Monitor:");
+                        let current_out = self
+                            .config
+                            .audio
+                            .monitor_device
+                            .clone()
+                            .unwrap_or_else(|| "Padrão do sistema".to_string());
+                        egui::ComboBox::from_id_salt("out_select")
+                            .selected_text(current_out)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.config.audio.monitor_device,
+                                    None,
+                                    "Padrão do sistema",
+                                );
+                                for dev in &self.available_outputs {
+                                    ui.selectable_value(
+                                        &mut self.config.audio.monitor_device,
+                                        Some(dev.clone()),
+                                        dev,
+                                    );
+                                }
+                            });
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Bitrate MP3:");
+                        egui::ComboBox::from_id_salt("br_select")
+                            .selected_text(format!("{} kbps", self.config.audio.bitrate_kbps))
+                            .show_ui(ui, |ui| {
+                                for br in [96u32, 128, 160, 192, 256, 320] {
+                                    ui.selectable_value(
+                                        &mut self.config.audio.bitrate_kbps,
+                                        br,
+                                        format!("{br} kbps"),
+                                    );
+                                }
+                            });
+                    });
+
+                    ui.add_space(8.0);
+                    if ui.button("💾 Salvar e Recarregar Biblioteca").clicked() {
+                        let _ = self.config.save();
+                        self.rescan_library();
+                        self.show_settings = false;
+                    }
+                });
+            if !open {
+                self.show_settings = false;
+            }
+        }
+    }
+}
+
+enum QueueAction {
+    PlayIdx(usize),
+    Remove(usize),
+    Up(usize),
+    Down(usize),
+}
