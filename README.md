@@ -20,6 +20,10 @@ _Go live over VPN in one click — real-time DSP mixer, MP3 encoder,<br>instant 
 
 ---
 
+<div align="center">
+  <img src="docs/assets/screenshot.png" alt="Web Rádio Studio v1.0.0" width="820">
+</div>
+
 ## 🎙️ About
 
 **radiowebfacility** (*Web Rádio Studio*) is a lightweight, native desktop broadcast console written in **Rust** for internet radio stations running **Icecast2** (including servers behind a **VPN**) and **Shoutcast (v1 & v2)**.

@@ -20,6 +20,10 @@ _Выходите в прямой эфир через VPN в один клик �
 
 ---
 
+<div align="center">
+  <img src="docs/assets/screenshot.png" alt="Web Rádio Studio v1.0.0" width="820">
+</div>
+
 ## 🎙️ О проекте
 
 **radiowebfacility** (*Web Rádio Studio*) — это лёгкая нативная вещательная консоль на **Rust** для интернет-радиостанций на базе **Icecast2** (включая серверы за **VPN**) и **Shoutcast (v1 и v2)**.

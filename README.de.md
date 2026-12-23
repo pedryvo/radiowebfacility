@@ -20,6 +20,10 @@ _Mit einem Klick über VPN live gehen — Echtzeit-DSP-Mixer, MP3-Encoder,<br>so
 
 ---
 
+<div align="center">
+  <img src="docs/assets/screenshot.png" alt="Web Rádio Studio v1.0.0" width="820">
+</div>
+
 ## 🎙️ Über das Projekt
 
 **radiowebfacility** (*Web Rádio Studio*) ist eine leichtgewichtige, native Desktop-Sendekonsole in **Rust** für Internetradios mit **Icecast2** (auch hinter einem **VPN**) und **Shoutcast (v1 & v2)**.

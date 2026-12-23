@@ -20,6 +20,10 @@ _一键通过 VPN 开启直播 — 实时 DSP 调音台、MP3 编码器、<br>�
 
 ---
 
+<div align="center">
+  <img src="docs/assets/screenshot.png" alt="Web Rádio Studio v1.0.0" width="820">
+</div>
+
 ## 🎙️ 项目简介
 
 **radiowebfacility**（*Web Rádio Studio*）是一款使用 **Rust** 编写的轻量级原生桌面广播控制台，专为部署在 **Icecast2**（支持 **VPN** 内网穿透环境）及 **Shoutcast (v1 / v2)** 上的网络电台而设计。
