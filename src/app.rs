@@ -7,13 +7,15 @@ use tokio::sync::mpsc;
 
 use crate::audio::encoder::{gain_from_slider, linear_to_db};
 use crate::audio::{
-    AudioEngine, AudioTelemetry, list_input_devices, list_monitor_sources, list_output_devices,
+    AudioEngine, AudioTelemetry, MonitorSourceInfo, list_input_devices, list_monitor_sources,
+    list_output_devices,
 };
-use crate::config::{AppConfig, MusicSourceMode, ServerProfile, StreamProtocol};
+use crate::config::{AppConfig, MusicSourceMode, StreamProtocol};
 use crate::library::{
     PlaylistQueue, TrackMetadata, format_mm_ss, fuzzy_search, list_audio_subfolders, scan_library,
 };
 use crate::stream::{ConnectionState, StreamCommand, StreamTelemetry};
+use crate::ui::settings::{SettingsAction, SettingsContext, SettingsState, render_settings_window};
 use crate::ui::{
     ACCENT_BLUE, BG_CANVAS, TEXT_MUTED, VectorIcon, card_frame, configure_studio_style, draw_dot,
     draw_square_app_icon, horizontal_led_vu, icon_button, inline_icon, mini_waveform,
@@ -35,10 +37,11 @@ pub struct WebRadioApp {
     last_finished_seq: u64,
 
     show_settings: bool,
+    settings_state: SettingsState,
     style_applied: bool,
     available_mics: Vec<String>,
     available_outputs: Vec<String>,
-    available_monitors: Vec<String>,
+    available_monitors: Vec<MonitorSourceInfo>,
 }
 
 impl WebRadioApp {
@@ -66,6 +69,7 @@ impl WebRadioApp {
             playlist: PlaylistQueue::default(),
             last_finished_seq: 0,
             show_settings: false,
+            settings_state: SettingsState::default(),
             style_applied: false,
             available_mics,
             available_outputs,
@@ -1081,216 +1085,33 @@ impl eframe::App for WebRadioApp {
                 });
             });
 
-        // MODAL DE CONFIGURAÇÕES (Servidores Icecast2/Shoutcast + VPN + Áudio)
+        // MODAL DE CONFIGURAÇÕES (Estúdio, Rede & Áudio)
         if self.show_settings {
             let mut open = self.show_settings;
-            egui::Window::new("Configurações — Servidor & Áudio")
-                .open(&mut open)
-                .resizable(true)
-                .default_width(480.0)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Perfil ativo:");
-                        egui::ComboBox::from_id_salt("profile_select")
-                            .selected_text(self.config.active_profile().name.clone())
-                            .show_ui(ui, |ui| {
-                                for (i, p) in self.config.profiles.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut self.config.active_profile_idx,
-                                        i,
-                                        &p.name,
-                                    );
-                                }
-                            });
-                        if ui.button("+ Novo Perfil").clicked() {
-                            self.config.profiles.push(ServerProfile::default());
-                            self.config.active_profile_idx = self.config.profiles.len() - 1;
-                        }
-                    });
-
-                    ui.separator();
-                    let profile = self.config.active_profile_mut();
-                    egui::Grid::new("server_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label("Nome do Perfil:");
-                            ui.text_edit_singleline(&mut profile.name);
-                            ui.end_row();
-
-                            ui.label("Protocolo:");
-                            egui::ComboBox::from_id_salt("proto_select")
-                                .selected_text(profile.protocol.label())
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut profile.protocol,
-                                        StreamProtocol::Icecast2,
-                                        StreamProtocol::Icecast2.label(),
-                                    );
-                                    ui.selectable_value(
-                                        &mut profile.protocol,
-                                        StreamProtocol::ShoutcastV1,
-                                        StreamProtocol::ShoutcastV1.label(),
-                                    );
-                                    ui.selectable_value(
-                                        &mut profile.protocol,
-                                        StreamProtocol::ShoutcastV2,
-                                        StreamProtocol::ShoutcastV2.label(),
-                                    );
-                                });
-                            ui.end_row();
-
-                            ui.label("Host / IP (VPN):");
-                            ui.text_edit_singleline(&mut profile.host);
-                            ui.end_row();
-
-                            ui.label("Porta:");
-                            ui.add(egui::DragValue::new(&mut profile.port));
-                            ui.end_row();
-
-                            if profile.protocol == StreamProtocol::Icecast2 {
-                                ui.label("Mountpoint:");
-                                ui.text_edit_singleline(&mut profile.mount);
-                                ui.end_row();
-                            } else if profile.protocol == StreamProtocol::ShoutcastV2 {
-                                ui.label("Stream ID (sid):");
-                                ui.add(egui::DragValue::new(&mut profile.stream_id));
-                                ui.end_row();
-                            }
-
-                            ui.label("Usuário Source:");
-                            ui.text_edit_singleline(&mut profile.username);
-                            ui.end_row();
-
-                            ui.label("Senha Source:");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut profile.password).password(true),
-                            );
-                            ui.end_row();
-
-                            ui.label("Nome da Rádio:");
-                            ui.text_edit_singleline(&mut profile.station_name);
-                            ui.end_row();
-
-                            ui.label("Gênero:");
-                            ui.text_edit_singleline(&mut profile.genre);
-                            ui.end_row();
-                        });
-
-                    ui.separator();
-                    ui.label(RichText::new("Áudio & Biblioteca").strong());
-                    let mut lib_str = self.config.library_path.to_string_lossy().to_string();
-                    ui.horizontal(|ui| {
-                        ui.label("Pasta de Músicas:");
-                        if ui.text_edit_singleline(&mut lib_str).changed() {
-                            self.config.library_path = PathBuf::from(&lib_str);
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Microfone:");
-                        let current_mic = self
-                            .config
-                            .audio
-                            .mic_device
-                            .clone()
-                            .unwrap_or_else(|| "Padrão do sistema".to_string());
-                        egui::ComboBox::from_id_salt("mic_select")
-                            .selected_text(current_mic)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.config.audio.mic_device,
-                                    None,
-                                    "Padrão do sistema",
-                                );
-                                for dev in &self.available_mics {
-                                    ui.selectable_value(
-                                        &mut self.config.audio.mic_device,
-                                        Some(dev.clone()),
-                                        dev,
-                                    );
-                                }
-                            });
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Saída Monitor:");
-                        let current_out = self
-                            .config
-                            .audio
-                            .monitor_device
-                            .clone()
-                            .unwrap_or_else(|| "Padrão do sistema".to_string());
-                        egui::ComboBox::from_id_salt("out_select")
-                            .selected_text(current_out)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.config.audio.monitor_device,
-                                    None,
-                                    "Padrão do sistema",
-                                );
-                                for dev in &self.available_outputs {
-                                    ui.selectable_value(
-                                        &mut self.config.audio.monitor_device,
-                                        Some(dev.clone()),
-                                        dev,
-                                    );
-                                }
-                            });
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Fonte Saída do PC:");
-                        let current_mon = self
-                            .config
-                            .audio
-                            .desktop_monitor_device
-                            .clone()
-                            .unwrap_or_else(|| "Saída padrão (@DEFAULT_MONITOR@)".to_string());
-                        egui::ComboBox::from_id_salt("desk_mon_select")
-                            .selected_text(current_mon)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.config.audio.desktop_monitor_device,
-                                    None,
-                                    "Saída padrão (@DEFAULT_MONITOR@)",
-                                );
-                                for dev in &self.available_monitors {
-                                    ui.selectable_value(
-                                        &mut self.config.audio.desktop_monitor_device,
-                                        Some(dev.clone()),
-                                        dev,
-                                    );
-                                }
-                            });
-                        *self.audio.controls.desktop_monitor_device.lock().unwrap() =
-                            self.config.audio.desktop_monitor_device.clone();
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Bitrate MP3:");
-                        egui::ComboBox::from_id_salt("br_select")
-                            .selected_text(format!("{} kbps", self.config.audio.bitrate_kbps))
-                            .show_ui(ui, |ui| {
-                                for br in [96u32, 128, 160, 192, 256, 320] {
-                                    ui.selectable_value(
-                                        &mut self.config.audio.bitrate_kbps,
-                                        br,
-                                        format!("{br} kbps"),
-                                    );
-                                }
-                            });
-                    });
-
-                    ui.add_space(8.0);
-                    if ui.button("💾 Salvar e Recarregar Biblioteca").clicked() {
-                        let _ = self.config.save();
-                        self.rescan_library();
-                        self.show_settings = false;
-                    }
-                });
-            if !open {
-                self.show_settings = false;
+            let action = render_settings_window(
+                ctx,
+                &mut open,
+                &mut self.settings_state,
+                SettingsContext {
+                    config: &mut self.config,
+                    audio: &self.audio,
+                    available_mics: &mut self.available_mics,
+                    available_outputs: &mut self.available_outputs,
+                    available_monitors: &mut self.available_monitors,
+                    library_count: self.library.len(),
+                },
+            );
+            self.show_settings = open;
+            match action {
+                SettingsAction::SaveAndClose => {
+                    let _ = self.config.save();
+                    self.rescan_library();
+                    self.show_settings = false;
+                }
+                SettingsAction::RescanLibrary => {
+                    self.rescan_library();
+                }
+                SettingsAction::None => {}
             }
         }
     }

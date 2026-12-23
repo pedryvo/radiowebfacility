@@ -18,10 +18,17 @@ use crate::config::{AudioConfig, MusicSourceMode};
 pub mod decoder;
 pub mod encoder;
 
+#[derive(Debug, Clone)]
+pub struct MonitorSourceInfo {
+    pub name: String,
+    pub description: String,
+}
+
 #[derive(Debug)]
 pub struct AudioTelemetry {
     pub mic_peak: AtomicU32,
     pub music_peak: AtomicU32,
+    pub desktop_peak: AtomicU32,
     pub master_peak_l: AtomicU32,
     pub master_peak_r: AtomicU32,
     pub elapsed_ms: AtomicU64,
@@ -31,6 +38,9 @@ pub struct AudioTelemetry {
     pub ducking_active: AtomicBool,
     pub seek_req_ms: AtomicU64,
     pub track_finished_seq: AtomicU64,
+    pub mic_status: Mutex<String>,
+    pub output_status: Mutex<String>,
+    pub desktop_status: Mutex<String>,
 }
 
 impl Default for AudioTelemetry {
@@ -38,6 +48,7 @@ impl Default for AudioTelemetry {
         Self {
             mic_peak: AtomicU32::new(0.0f32.to_bits()),
             music_peak: AtomicU32::new(0.0f32.to_bits()),
+            desktop_peak: AtomicU32::new(0.0f32.to_bits()),
             master_peak_l: AtomicU32::new(0.0f32.to_bits()),
             master_peak_r: AtomicU32::new(0.0f32.to_bits()),
             elapsed_ms: AtomicU64::new(0),
@@ -47,6 +58,9 @@ impl Default for AudioTelemetry {
             ducking_active: AtomicBool::new(false),
             seek_req_ms: AtomicU64::new(u64::MAX),
             track_finished_seq: AtomicU64::new(0),
+            mic_status: Mutex::new("Inicializando...".to_string()),
+            output_status: Mutex::new("Inicializando...".to_string()),
+            desktop_status: Mutex::new("Aguardando modo Saída do PC".to_string()),
         }
     }
 }
@@ -161,9 +175,13 @@ impl AudioEngine {
 
         // 1. Captura de microfone via cpal
         let mic_stream = match start_mic_capture(cfg.mic_device.as_deref(), mic_prod) {
-            Ok(s) => Some(s),
+            Ok((s, desc)) => {
+                *telemetry.mic_status.lock().unwrap() = format!("Ativo: {desc}");
+                Some(s)
+            }
             Err(err) => {
                 warn!("Microfone indisponível: {err:#}");
+                *telemetry.mic_status.lock().unwrap() = format!("Indisponível: {err}");
                 None
             }
         };
@@ -183,9 +201,13 @@ impl AudioEngine {
                 *s = 0.0;
             }
         }) {
-            Ok(s) => Some(s),
+            Ok((s, desc)) => {
+                *telemetry.output_status.lock().unwrap() = format!("Ativo: {desc}");
+                Some(s)
+            }
             Err(err) => {
                 warn!("Saída de áudio local indisponível: {err:#}");
+                *telemetry.output_status.lock().unwrap() = format!("Indisponível: {err}");
                 None
             }
         };
@@ -219,11 +241,12 @@ impl AudioEngine {
 
         // 4b. Thread de captura da Saída Geral do PC (PipeWire / PulseAudio monitor)
         let desk_ctrl = controls.clone();
+        let desk_tel = telemetry.clone();
         let desk_shutdown = shutdown.clone();
         std::thread::Builder::new()
             .name("desktop-capture".into())
             .spawn(move || {
-                run_desktop_capture_thread(desktop_prod, desk_ctrl, desk_shutdown);
+                run_desktop_capture_thread(desktop_prod, desk_ctrl, desk_tel, desk_shutdown);
             })
             .expect("spawn desktop-capture");
 
@@ -542,7 +565,38 @@ pub fn list_output_devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn list_monitor_sources() -> Vec<String> {
+pub fn list_monitor_sources() -> Vec<MonitorSourceInfo> {
+    if let Ok(out) = Command::new("pactl").args(["list", "sources"]).output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut results = Vec::new();
+        let mut cur_name: Option<String> = None;
+        let mut cur_desc: Option<String> = None;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Name:") {
+                if let Some(name) = cur_name.take()
+                    && name.ends_with(".monitor")
+                {
+                    let description = cur_desc.take().unwrap_or_else(|| name.clone());
+                    results.push(MonitorSourceInfo { name, description });
+                }
+                cur_name = Some(rest.trim().to_string());
+                cur_desc = None;
+            } else if let Some(rest) = trimmed.strip_prefix("Description:") {
+                cur_desc = Some(rest.trim().to_string());
+            }
+        }
+        if let Some(name) = cur_name
+            && name.ends_with(".monitor")
+        {
+            let description = cur_desc.unwrap_or_else(|| name.clone());
+            results.push(MonitorSourceInfo { name, description });
+        }
+        if !results.is_empty() {
+            return results;
+        }
+    }
+
     let Ok(out) = Command::new("pactl")
         .args(["list", "short", "sources"])
         .output()
@@ -554,7 +608,10 @@ pub fn list_monitor_sources() -> Vec<String> {
         .filter_map(|line| {
             let name = line.split_whitespace().nth(1)?;
             if name.ends_with(".monitor") {
-                Some(name.to_string())
+                Some(MonitorSourceInfo {
+                    name: name.to_string(),
+                    description: name.to_string(),
+                })
             } else {
                 None
             }
@@ -562,9 +619,25 @@ pub fn list_monitor_sources() -> Vec<String> {
         .collect()
 }
 
+pub fn resolve_default_monitor() -> String {
+    if let Ok(out) = Command::new("pactl").arg("get-default-sink").output()
+        && out.status.success()
+    {
+        let sink = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !sink.is_empty() {
+            return format!("{sink}.monitor");
+        }
+    }
+    if let Some(first) = list_monitor_sources().into_iter().next() {
+        return first.name;
+    }
+    "@DEFAULT_MONITOR@".to_string()
+}
+
 fn run_desktop_capture_thread(
     mut prod: rtrb::Producer<f32>,
     controls: Arc<MixerControls>,
+    telemetry: Arc<AudioTelemetry>,
     shutdown: Arc<AtomicBool>,
 ) {
     let mut child: Option<Child> = None;
@@ -577,16 +650,16 @@ fn run_desktop_capture_thread(
                 let _ = c.kill();
                 let _ = c.wait();
             }
-            std::thread::sleep(Duration::from_millis(60));
+            active_dev.clear();
+            *telemetry.desktop_status.lock().unwrap() =
+                "Em espera (selecione 'Saída do PC' no Mixer para ativar)".to_string();
+            AudioTelemetry::set_peak(&telemetry.desktop_peak, 0.0);
+            std::thread::sleep(Duration::from_millis(80));
             continue;
         }
 
-        let target_dev = controls
-            .desktop_monitor_device
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| "@DEFAULT_MONITOR@".to_string());
+        let configured = controls.desktop_monitor_device.lock().unwrap().clone();
+        let target_dev = configured.unwrap_or_else(resolve_default_monitor);
 
         if child.is_none() || active_dev != target_dev {
             if let Some(mut c) = child.take() {
@@ -605,16 +678,25 @@ fn run_desktop_capture_thread(
                     "--latency-msec=20",
                 ])
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
             {
                 Ok(c) => {
                     info!("Captura da Saída do PC iniciada: {target_dev}");
+                    *telemetry.desktop_status.lock().unwrap() =
+                        format!("Ativo (parec): {target_dev}");
                     child = Some(c);
                 }
                 Err(err) => {
-                    warn!("Falha ao iniciar parec ({target_dev}): {err}");
-                    std::thread::sleep(Duration::from_millis(500));
+                    let hint = if err.kind() == std::io::ErrorKind::NotFound {
+                        "Comando 'parec' não encontrado. No Ubuntu/Debian instale: sudo apt install pulseaudio-utils"
+                            .to_string()
+                    } else {
+                        format!("Erro ao iniciar parec ({target_dev}): {err}")
+                    };
+                    warn!("{hint}");
+                    *telemetry.desktop_status.lock().unwrap() = hint;
+                    std::thread::sleep(Duration::from_millis(800));
                     continue;
                 }
             }
@@ -626,27 +708,41 @@ fn run_desktop_capture_thread(
             match stdout.read_exact(&mut byte_buf) {
                 Ok(()) => {
                     let samples_needed = byte_buf.len() / 4;
+                    let mut peak = 0.0f32;
                     if prod.slots() >= samples_needed
                         && let Ok(mut chunk) = prod.write_chunk(samples_needed)
                     {
                         let (s1, s2) = chunk.as_mut_slices();
                         for (idx, dst) in s1.iter_mut().chain(s2.iter_mut()).enumerate() {
                             let off = idx * 4;
-                            *dst = f32::from_le_bytes([
+                            let sample = f32::from_le_bytes([
                                 byte_buf[off],
                                 byte_buf[off + 1],
                                 byte_buf[off + 2],
                                 byte_buf[off + 3],
                             ]);
+                            peak = peak.max(sample.abs());
+                            *dst = sample;
                         }
                         chunk.commit_all();
                     }
+                    AudioTelemetry::set_peak(&telemetry.desktop_peak, peak);
                 }
                 Err(_) => {
+                    let mut err_msg = String::new();
+                    if let Some(ref mut stderr) = c.stderr {
+                        let _ = stderr.read_to_string(&mut err_msg);
+                    }
                     let _ = c.kill();
                     let _ = c.wait();
                     child = None;
-                    std::thread::sleep(Duration::from_millis(200));
+                    let status = if err_msg.trim().is_empty() {
+                        format!("Stream encerrado ({target_dev}), tentando reconectar...")
+                    } else {
+                        format!("Erro PulseAudio/PipeWire: {}", err_msg.trim())
+                    };
+                    *telemetry.desktop_status.lock().unwrap() = status;
+                    std::thread::sleep(Duration::from_millis(400));
                 }
             }
         }
@@ -658,7 +754,10 @@ fn run_desktop_capture_thread(
     }
 }
 
-fn start_mic_capture(device_name: Option<&str>, mut prod: rtrb::Producer<f32>) -> Result<Stream> {
+fn start_mic_capture(
+    device_name: Option<&str>,
+    mut prod: rtrb::Producer<f32>,
+) -> Result<(Stream, String)> {
     let host = cpal::default_host();
     let device = if let Some(name) = device_name {
         host.input_devices()?
@@ -672,12 +771,9 @@ fn start_mic_capture(device_name: Option<&str>, mut prod: rtrb::Producer<f32>) -
     let supported = device.default_input_config()?;
     let channels = supported.channels() as usize;
     let config: StreamConfig = supported.clone().into();
-    info!(
-        "Microfone ativo: {} ({} Hz, {} ch)",
-        device.name().unwrap_or_default(),
-        config.sample_rate.0,
-        channels
-    );
+    let dev_name = device.name().unwrap_or_default();
+    let desc = format!("{dev_name} ({} Hz, {} ch)", config.sample_rate.0, channels);
+    info!("Microfone ativo: {desc}");
 
     let err_fn = |err| error!("Erro no stream de microfone: {err}");
     let stream = match supported.sample_format() {
@@ -700,7 +796,7 @@ fn start_mic_capture(device_name: Option<&str>, mut prod: rtrb::Producer<f32>) -
     };
 
     stream.play()?;
-    Ok(stream)
+    Ok((stream, desc))
 }
 
 fn push_mic_samples(data: &[f32], channels: usize, prod: &mut rtrb::Producer<f32>) {
@@ -736,7 +832,7 @@ fn push_mic_samples(data: &[f32], channels: usize, prod: &mut rtrb::Producer<f32
     }
 }
 
-fn start_monitor_output<F>(device_name: Option<&str>, mut fill_fn: F) -> Result<Stream>
+fn start_monitor_output<F>(device_name: Option<&str>, mut fill_fn: F) -> Result<(Stream, String)>
 where
     F: FnMut(&mut [f32]) + Send + 'static,
 {
@@ -749,6 +845,12 @@ where
         host.default_output_device()
     }
     .ok_or_else(|| anyhow::anyhow!("Nenhum dispositivo de saída encontrado"))?;
+
+    let dev_desc = format!(
+        "{} ({} Hz)",
+        device.name().unwrap_or_default(),
+        TARGET_SAMPLE_RATE
+    );
 
     let config = StreamConfig {
         channels: 2,
@@ -764,5 +866,5 @@ where
         None,
     )?;
     stream.play()?;
-    Ok(stream)
+    Ok((stream, dev_desc))
 }

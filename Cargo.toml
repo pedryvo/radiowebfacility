@@ -1,6 +1,6 @@
 [package]
 name = "radiowebfacility"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2024"
 description = "Web Rádio Studio em Rust para transmissão ao vivo via Icecast2 (VPN) e Shoutcast v1/v2"
 license = "GPL-3.0-or-later"

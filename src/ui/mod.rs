@@ -1,5 +1,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Shadow, Stroke, Vec2};
 
+pub mod settings;
+
 pub const BG_CANVAS: Color32 = Color32::from_rgb(236, 240, 245);
 pub const BG_CARD: Color32 = Color32::from_rgb(255, 255, 255);
 pub const BG_SUBCARD: Color32 = Color32::from_rgb(248, 250, 252);
