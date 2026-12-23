@@ -48,6 +48,25 @@ pub fn is_audio_file(path: &Path) -> bool {
     )
 }
 
+pub fn list_subfolders(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| !s.starts_with('.'))
+                    .unwrap_or(false)
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
 pub fn scan_library(root: &Path) -> Vec<TrackMetadata> {
     let mut tracks = Vec::new();
     if !root.exists() {

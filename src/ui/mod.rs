@@ -115,3 +115,34 @@ pub fn card_frame(_ui: &egui::Ui) -> egui::Frame {
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::same(12))
 }
+
+/// Desenha uma mini waveform de progresso para a faixa em reprodução.
+pub fn mini_waveform(ui: &mut egui::Ui, progress: f32, width: f32) {
+    let height = 22.0;
+    let bars = 48usize;
+    let gap = 2.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter();
+    let bar_w = ((width - gap * (bars as f32 - 1.0)) / bars as f32).max(1.5);
+    let played_bars = (progress.clamp(0.0, 1.0) * bars as f32).round() as usize;
+
+    // Padrão determinístico agradável para a waveform decorativa
+    const PATTERN: [f32; 16] = [
+        0.35, 0.70, 0.50, 0.90, 0.60, 0.40, 0.85, 0.95, 0.55, 0.75, 0.45, 0.80, 0.65, 0.30, 0.72,
+        0.50,
+    ];
+
+    for i in 0..bars {
+        let amp = PATTERN[i % PATTERN.len()];
+        let bar_h = (height * amp).max(4.0);
+        let x = rect.left() + i as f32 * (bar_w + gap);
+        let y = rect.center().y - bar_h * 0.5;
+        let bar_rect = Rect::from_min_size(egui::pos2(x, y), Vec2::new(bar_w, bar_h));
+        let color = if i < played_bars {
+            Color32::from_rgb(59, 130, 246)
+        } else {
+            Color32::from_rgb(203, 213, 225)
+        };
+        painter.rect_filled(bar_rect, CornerRadius::same(1), color);
+    }
+}

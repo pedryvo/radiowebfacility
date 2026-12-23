@@ -8,9 +8,11 @@ use tokio::sync::mpsc;
 use crate::audio::encoder::{gain_from_slider, linear_to_db};
 use crate::audio::{AudioEngine, AudioTelemetry, list_input_devices, list_output_devices};
 use crate::config::{AppConfig, ServerProfile, StreamProtocol};
-use crate::library::{PlaylistQueue, TrackMetadata, format_mm_ss, fuzzy_search, scan_library};
+use crate::library::{
+    PlaylistQueue, TrackMetadata, format_mm_ss, fuzzy_search, list_subfolders, scan_library,
+};
 use crate::stream::{ConnectionState, StreamCommand, StreamTelemetry};
-use crate::ui::{card_frame, horizontal_led_vu, vertical_fader, vertical_led_vu};
+use crate::ui::{card_frame, horizontal_led_vu, mini_waveform, vertical_fader, vertical_led_vu};
 
 pub struct WebRadioApp {
     config: AppConfig,
@@ -435,6 +437,18 @@ impl eframe::App for WebRadioApp {
                         let w = ui.available_width().max(60.0);
                         horizontal_led_vu(ui, master_peak, w);
                     });
+                    ui.add_space(4.0);
+                    let mut duck = self.audio.controls.auto_ducking.load(Ordering::Relaxed);
+                    if ui
+                        .checkbox(&mut duck, "Auto-Ducking (abaixar música ao falar)")
+                        .changed()
+                    {
+                        self.audio
+                            .controls
+                            .auto_ducking
+                            .store(duck, Ordering::Relaxed);
+                        self.config.audio.auto_ducking = duck;
+                    }
                 });
             });
 
@@ -469,54 +483,136 @@ impl eframe::App for WebRadioApp {
                     }
 
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!("📁 {}", self.current_folder.display()))
-                            .small()
-                            .color(Color32::from_rgb(100, 116, 139)),
-                    );
+                    // Breadcrumb clicável a partir da pasta raiz da biblioteca
+                    let mut next_folder: Option<PathBuf> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("📁 Biblioteca").clicked() {
+                            next_folder = Some(self.config.library_path.clone());
+                        }
+                        if let Ok(rel) = self.current_folder.strip_prefix(&self.config.library_path)
+                        {
+                            let mut acc = self.config.library_path.clone();
+                            for comp in rel.components() {
+                                acc.push(comp.as_os_str());
+                                ui.label(RichText::new(">").weak().small());
+                                let label = comp.as_os_str().to_string_lossy().to_string();
+                                if ui.small_button(&label).clicked() {
+                                    next_folder = Some(acc.clone());
+                                }
+                            }
+                        }
+                    });
+                    if let Some(f) = next_folder {
+                        self.current_folder = f;
+                    }
                     ui.separator();
 
-                    let results = fuzzy_search(&self.library, &self.search_query);
                     let mut to_enqueue: Option<TrackMetadata> = None;
+                    let mut enter_folder: Option<PathBuf> = None;
 
                     egui::ScrollArea::vertical()
                         .id_salt("browser_scroll")
                         .max_height(190.0)
                         .show(ui, |ui| {
-                            if results.is_empty() {
-                                ui.label(
-                                    RichText::new(
-                                        "Nenhuma faixa encontrada. Configure a pasta da biblioteca em Config.",
-                                    )
-                                    .weak(),
-                                );
-                            }
-                            for track in results.into_iter().take(150) {
-                                ui.horizontal(|ui| {
-                                    ui.label("🎵");
-                                    if ui
-                                        .selectable_label(false, &track.file_name)
-                                        .double_clicked()
-                                    {
-                                        to_enqueue = Some(track.clone());
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("+").clicked() {
-                                                to_enqueue = Some(track.clone());
-                                            }
-                                            ui.label(
-                                                RichText::new(track.formatted_duration())
-                                                    .monospace()
-                                                    .small()
-                                                    .weak(),
-                                            );
-                                        },
+                            if self.search_query.trim().is_empty() {
+                                // Navegação por pasta atual: subpastas + arquivos da pasta
+                                let subfolders = list_subfolders(&self.current_folder);
+                                for dir in subfolders {
+                                    let name = dir
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("Pasta");
+                                    ui.horizontal(|ui| {
+                                        ui.label("📂");
+                                        if ui.selectable_label(false, name).clicked() {
+                                            enter_folder = Some(dir.clone());
+                                        }
+                                    });
+                                }
+
+                                let folder_tracks: Vec<&TrackMetadata> = self
+                                    .library
+                                    .iter()
+                                    .filter(|t| {
+                                        t.path.parent() == Some(self.current_folder.as_path())
+                                    })
+                                    .collect();
+
+                                if folder_tracks.is_empty()
+                                    && list_subfolders(&self.current_folder).is_empty()
+                                {
+                                    ui.label(
+                                        RichText::new(
+                                            "Pasta vazia. Configure a pasta da biblioteca em Config.",
+                                        )
+                                        .weak(),
                                     );
-                                });
+                                }
+
+                                for track in folder_tracks {
+                                    ui.horizontal(|ui| {
+                                        ui.label("🎵");
+                                        if ui
+                                            .selectable_label(false, &track.file_name)
+                                            .double_clicked()
+                                        {
+                                            to_enqueue = Some(track.clone());
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("+").clicked() {
+                                                    to_enqueue = Some(track.clone());
+                                                }
+                                                ui.label(
+                                                    RichText::new(track.formatted_duration())
+                                                        .monospace()
+                                                        .small()
+                                                        .weak(),
+                                                );
+                                            },
+                                        );
+                                    });
+                                }
+                            } else {
+                                let results = fuzzy_search(&self.library, &self.search_query);
+                                if results.is_empty() {
+                                    ui.label(
+                                        RichText::new("Nenhuma faixa encontrada para a busca.")
+                                            .weak(),
+                                    );
+                                }
+                                for track in results.into_iter().take(150) {
+                                    ui.horizontal(|ui| {
+                                        ui.label("🎵");
+                                        if ui
+                                            .selectable_label(false, &track.file_name)
+                                            .double_clicked()
+                                        {
+                                            to_enqueue = Some(track.clone());
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("+").clicked() {
+                                                    to_enqueue = Some(track.clone());
+                                                }
+                                                ui.label(
+                                                    RichText::new(track.formatted_duration())
+                                                        .monospace()
+                                                        .small()
+                                                        .weak(),
+                                                );
+                                            },
+                                        );
+                                    });
+                                }
                             }
                         });
+
+                    if let Some(dir) = enter_folder {
+                        self.current_folder = dir;
+                    }
 
                     if let Some(track) = to_enqueue {
                         let was_empty = self.playlist.items.is_empty();
@@ -565,11 +661,7 @@ impl eframe::App for WebRadioApp {
                             } else {
                                 0.0
                             };
-                            ui.add(
-                                egui::ProgressBar::new(progress)
-                                    .desired_width(280.0)
-                                    .desired_height(6.0),
-                            );
+                            mini_waveform(ui, progress, 280.0);
                         });
 
                         ui.add_space(16.0);
