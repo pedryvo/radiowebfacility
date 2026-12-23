@@ -12,7 +12,10 @@ use crate::library::{
     PlaylistQueue, TrackMetadata, format_mm_ss, fuzzy_search, list_subfolders, scan_library,
 };
 use crate::stream::{ConnectionState, StreamCommand, StreamTelemetry};
-use crate::ui::{card_frame, horizontal_led_vu, mini_waveform, vertical_fader, vertical_led_vu};
+use crate::ui::{
+    BG_CANVAS, card_frame, draw_dot, horizontal_led_vu, mini_waveform, play_pause_circle_button,
+    sub_card_frame, toggle_pill, vertical_fader, vertical_led_vu,
+};
 
 pub struct WebRadioApp {
     config: AppConfig,
@@ -135,7 +138,8 @@ impl eframe::App for WebRadioApp {
 
         // Tema claro fiel ao layout do Web Rádio Studio
         let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = Color32::from_rgb(238, 241, 246);
+        visuals.panel_fill = BG_CANVAS;
+        visuals.window_fill = Color32::from_rgb(252, 253, 255);
         ctx.set_visuals(visuals);
 
         // TOP BAR
@@ -157,7 +161,7 @@ impl eframe::App for WebRadioApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("⚙ Config").clicked() {
+                        if ui.button("Config").clicked() {
                             self.show_settings = !self.show_settings;
                         }
 
@@ -210,7 +214,7 @@ impl eframe::App for WebRadioApp {
                             .inner_margin(egui::Margin::symmetric(10, 4))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("●").color(dot_col).size(10.0));
+                                    draw_dot(ui, dot_col, 4.0);
                                     ui.label(
                                         RichText::new(telemetry_snapshot.state.label())
                                             .small()
@@ -225,9 +229,13 @@ impl eframe::App for WebRadioApp {
 
         // PAINEL ESQUERDO (Transmissão ao vivo + Mixer de Áudio)
         egui::SidePanel::left("left_panel")
-            .exact_width(275.0)
+            .exact_width(285.0)
             .resizable(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin::same(10)))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_CANVAS)
+                    .inner_margin(egui::Margin::same(10)),
+            )
             .show(ctx, |ui| {
                 // Card: Transmissão ao vivo
                 card_frame(ui).show(ui, |ui| {
@@ -251,12 +259,15 @@ impl eframe::App for WebRadioApp {
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(10, 6))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("● LIVE")
-                                        .strong()
-                                        .size(16.0)
-                                        .color(Color32::WHITE),
-                                );
+                                ui.horizontal(|ui| {
+                                    draw_dot(ui, Color32::WHITE, 4.5);
+                                    ui.label(
+                                        RichText::new("LIVE")
+                                            .strong()
+                                            .size(16.0)
+                                            .color(Color32::WHITE),
+                                    );
+                                });
                             });
 
                         let elapsed_secs = telemetry_snapshot
@@ -276,9 +287,9 @@ impl eframe::App for WebRadioApp {
 
                     ui.add_space(8.0);
                     let btn_label = if is_live || is_busy {
-                        "● ENCERRAR AO VIVO"
+                        "ENCERRAR AO VIVO"
                     } else {
-                        "▶ ENTRAR AO VIVO"
+                        "ENTRAR AO VIVO"
                     };
                     let btn =
                         egui::Button::new(RichText::new(btn_label).strong().color(if is_live {
@@ -339,89 +350,97 @@ impl eframe::App for WebRadioApp {
 
                     ui.columns(2, |cols| {
                         // Canal VOZ
-                        cols[0].vertical_centered(|ui| {
-                            ui.label(RichText::new("VOZ").strong());
-                            let mut gain = self.audio.controls.mic_gain();
-                            let db = linear_to_db(gain_from_slider(gain));
-                            ui.label(
-                                RichText::new(format!("{db:.1} dB  {:.0}%", gain * 100.0)).small(),
-                            );
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(16.0);
-                                vertical_led_vu(ui, mic_peak, 165.0);
-                                ui.add_space(8.0);
-                                if vertical_fader(ui, &mut gain, 165.0).changed() {
-                                    self.audio.controls.set_mic_gain(gain);
-                                    self.config.audio.mic_gain = gain;
-                                }
-                            });
-                            ui.add_space(6.0);
-                            let mut muted = self.audio.controls.mic_muted.load(Ordering::Relaxed);
-                            let mute_btn = egui::Button::new(
-                                RichText::new("MUTE").small().strong().color(if muted {
-                                    Color32::WHITE
+                        sub_card_frame().show(&mut cols[0], |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new("VOZ").strong());
+                                let mut gain = self.audio.controls.mic_gain();
+                                let db = linear_to_db(gain_from_slider(gain));
+                                ui.label(
+                                    RichText::new(format!("{db:.1} dB  {:.0}%", gain * 100.0))
+                                        .small(),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(10.0);
+                                    vertical_led_vu(ui, mic_peak, 160.0);
+                                    ui.add_space(6.0);
+                                    if vertical_fader(ui, &mut gain, 160.0).changed() {
+                                        self.audio.controls.set_mic_gain(gain);
+                                        self.config.audio.mic_gain = gain;
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                let mut muted =
+                                    self.audio.controls.mic_muted.load(Ordering::Relaxed);
+                                let mute_btn = egui::Button::new(
+                                    RichText::new("MUTE").small().strong().color(if muted {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::BLACK
+                                    }),
+                                )
+                                .fill(if muted {
+                                    Color32::from_rgb(220, 38, 38)
                                 } else {
-                                    Color32::BLACK
-                                }),
-                            )
-                            .fill(if muted {
-                                Color32::from_rgb(220, 38, 38)
-                            } else {
-                                Color32::from_rgb(241, 245, 249)
+                                    Color32::from_rgb(241, 245, 249)
+                                });
+                                if ui.add(mute_btn).clicked() {
+                                    muted = !muted;
+                                    self.audio
+                                        .controls
+                                        .mic_muted
+                                        .store(muted, Ordering::Relaxed);
+                                    self.config.audio.mic_muted = muted;
+                                }
+                                ui.label(RichText::new("Microfone 01").small().weak());
                             });
-                            if ui.add(mute_btn).clicked() {
-                                muted = !muted;
-                                self.audio
-                                    .controls
-                                    .mic_muted
-                                    .store(muted, Ordering::Relaxed);
-                                self.config.audio.mic_muted = muted;
-                            }
-                            ui.label(RichText::new("Microfone 01").small().weak());
                         });
 
                         // Canal MÚSICA
-                        cols[1].vertical_centered(|ui| {
-                            ui.label(RichText::new("MÚSICA").strong());
-                            let mut gain = self.audio.controls.music_gain();
-                            let db = linear_to_db(gain_from_slider(gain));
-                            ui.label(
-                                RichText::new(format!("{db:.1} dB  {:.0}%", gain * 100.0)).small(),
-                            );
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(16.0);
-                                vertical_led_vu(ui, mus_peak, 165.0);
-                                ui.add_space(8.0);
-                                if vertical_fader(ui, &mut gain, 165.0).changed() {
-                                    self.audio.controls.set_music_gain(gain);
-                                    self.config.audio.music_gain = gain;
-                                }
-                            });
-                            ui.add_space(6.0);
-                            let mut muted = self.audio.controls.music_muted.load(Ordering::Relaxed);
-                            let mute_btn = egui::Button::new(
-                                RichText::new("MUTE").small().strong().color(if muted {
-                                    Color32::WHITE
+                        sub_card_frame().show(&mut cols[1], |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new("MÚSICA").strong());
+                                let mut gain = self.audio.controls.music_gain();
+                                let db = linear_to_db(gain_from_slider(gain));
+                                ui.label(
+                                    RichText::new(format!("{db:.1} dB  {:.0}%", gain * 100.0))
+                                        .small(),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(10.0);
+                                    vertical_led_vu(ui, mus_peak, 160.0);
+                                    ui.add_space(6.0);
+                                    if vertical_fader(ui, &mut gain, 160.0).changed() {
+                                        self.audio.controls.set_music_gain(gain);
+                                        self.config.audio.music_gain = gain;
+                                    }
+                                });
+                                ui.add_space(6.0);
+                                let mut muted =
+                                    self.audio.controls.music_muted.load(Ordering::Relaxed);
+                                let mute_btn = egui::Button::new(
+                                    RichText::new("MUTE").small().strong().color(if muted {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::BLACK
+                                    }),
+                                )
+                                .fill(if muted {
+                                    Color32::from_rgb(220, 38, 38)
                                 } else {
-                                    Color32::BLACK
-                                }),
-                            )
-                            .fill(if muted {
-                                Color32::from_rgb(220, 38, 38)
-                            } else {
-                                Color32::from_rgb(241, 245, 249)
+                                    Color32::from_rgb(241, 245, 249)
+                                });
+                                if ui.add(mute_btn).clicked() {
+                                    muted = !muted;
+                                    self.audio
+                                        .controls
+                                        .music_muted
+                                        .store(muted, Ordering::Relaxed);
+                                    self.config.audio.music_muted = muted;
+                                }
+                                ui.label(RichText::new("Player Principal").small().weak());
                             });
-                            if ui.add(mute_btn).clicked() {
-                                muted = !muted;
-                                self.audio
-                                    .controls
-                                    .music_muted
-                                    .store(muted, Ordering::Relaxed);
-                                self.config.audio.music_muted = muted;
-                            }
-                            ui.label(RichText::new("Player Principal").small().weak());
                         });
                     });
 
@@ -439,22 +458,27 @@ impl eframe::App for WebRadioApp {
                     });
                     ui.add_space(4.0);
                     let mut duck = self.audio.controls.auto_ducking.load(Ordering::Relaxed);
-                    if ui
-                        .checkbox(&mut duck, "Auto-Ducking (abaixar música ao falar)")
-                        .changed()
-                    {
-                        self.audio
-                            .controls
-                            .auto_ducking
-                            .store(duck, Ordering::Relaxed);
-                        self.config.audio.auto_ducking = duck;
-                    }
+                    ui.horizontal(|ui| {
+                        toggle_pill(ui, &mut duck);
+                        if duck != self.audio.controls.auto_ducking.load(Ordering::Relaxed) {
+                            self.audio
+                                .controls
+                                .auto_ducking
+                                .store(duck, Ordering::Relaxed);
+                            self.config.audio.auto_ducking = duck;
+                        }
+                        ui.label(RichText::new("Auto-Duck (abaixar música ao falar)").small());
+                    });
                 });
             });
 
         // PAINEL CENTRAL DIREITO (Navegador de Arquivos + Player & Playlist)
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(egui::Margin::same(10)))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_CANVAS)
+                    .inner_margin(egui::Margin::same(10)),
+            )
             .show(ctx, |ui| {
                 // Card Superior: NAVEGADOR DE ARQUIVOS / FUZZY FINDER
                 card_frame(ui).show(ui, |ui| {
@@ -475,7 +499,7 @@ impl eframe::App for WebRadioApp {
                     let search_resp = ui.add(
                         egui::TextEdit::singleline(&mut self.search_query)
                             .desired_width(ui.available_width())
-                            .hint_text("🔍 Buscar música, artista ou pasta... (Ctrl + P)"),
+                            .hint_text("Buscar música, artista ou pasta... (Ctrl + P)"),
                     );
                     if self.focus_search {
                         search_resp.request_focus();
@@ -486,7 +510,7 @@ impl eframe::App for WebRadioApp {
                     // Breadcrumb clicável a partir da pasta raiz da biblioteca
                     let mut next_folder: Option<PathBuf> = None;
                     ui.horizontal_wrapped(|ui| {
-                        if ui.small_button("📁 Biblioteca").clicked() {
+                        if ui.small_button("Biblioteca").clicked() {
                             next_folder = Some(self.config.library_path.clone());
                         }
                         if let Ok(rel) = self.current_folder.strip_prefix(&self.config.library_path)
@@ -523,7 +547,7 @@ impl eframe::App for WebRadioApp {
                                         .and_then(|n| n.to_str())
                                         .unwrap_or("Pasta");
                                     ui.horizontal(|ui| {
-                                        ui.label("📂");
+                                        ui.label(RichText::new("[Pasta]").small().weak());
                                         if ui.selectable_label(false, name).clicked() {
                                             enter_folder = Some(dir.clone());
                                         }
@@ -551,7 +575,7 @@ impl eframe::App for WebRadioApp {
 
                                 for track in folder_tracks {
                                     ui.horizontal(|ui| {
-                                        ui.label("🎵");
+                                        ui.label(RichText::new("♪").weak());
                                         if ui
                                             .selectable_label(false, &track.file_name)
                                             .double_clicked()
@@ -584,7 +608,7 @@ impl eframe::App for WebRadioApp {
                                 }
                                 for track in results.into_iter().take(150) {
                                     ui.horizontal(|ui| {
-                                        ui.label("🎵");
+                                        ui.label(RichText::new("♪").weak());
                                         if ui
                                             .selectable_label(false, &track.file_name)
                                             .double_clicked()
@@ -666,33 +690,31 @@ impl eframe::App for WebRadioApp {
 
                         ui.add_space(16.0);
                         // Controles de transporte
-                        if ui.button("⏮").clicked() && self.playlist.previous().is_some() {
+                        if ui.button("|<").clicked() && self.playlist.previous().is_some() {
                             self.play_current_track();
                         }
-                        let play_icon = if is_playing && !is_paused {
-                            "⏸"
-                        } else {
-                            "▶"
-                        };
-                        if ui.button(RichText::new(play_icon).size(18.0)).clicked() {
+                        if play_pause_circle_button(ui, is_playing && !is_paused).clicked() {
                             if is_playing {
                                 self.audio.toggle_pause();
                             } else {
                                 self.play_current_track();
                             }
                         }
-                        if ui.button("⏹").clicked() {
+                        if ui.button("[]").on_hover_text("Parar").clicked() {
                             self.audio.stop_playback();
                         }
-                        if ui.button("⏭").clicked() && self.playlist.advance().is_some() {
+                        if ui.button(">|").clicked() && self.playlist.advance().is_some() {
                             self.play_current_track();
                         }
-                        ui.toggle_value(&mut self.playlist.shuffle, "🔀");
-                        ui.toggle_value(&mut self.playlist.repeat, "🔁");
+                        ui.toggle_value(&mut self.playlist.shuffle, "Shuffle");
+                        ui.toggle_value(&mut self.playlist.repeat, "Repeat");
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.vertical(|ui| {
-                                ui.checkbox(&mut self.playlist.auto_mode, "AUTO");
+                                ui.horizontal(|ui| {
+                                    toggle_pill(ui, &mut self.playlist.auto_mode);
+                                    ui.label(RichText::new("AUTO").strong());
+                                });
                                 let label = if self.playlist.auto_mode {
                                     "Modo Automático: Ativado"
                                 } else {
@@ -715,7 +737,7 @@ impl eframe::App for WebRadioApp {
                             for (idx, item) in self.playlist.items.iter().enumerate() {
                                 let is_cur = self.playlist.current_index == Some(idx);
                                 ui.horizontal(|ui| {
-                                    let prefix = if is_cur { "▶" } else { "  " };
+                                    let prefix = if is_cur { ">" } else { " " };
                                     let text = format!(
                                         "{prefix} {:02}. {} — {}{}",
                                         idx + 1,
@@ -741,10 +763,10 @@ impl eframe::App for WebRadioApp {
                                             if ui.small_button("×").clicked() {
                                                 action = Some(QueueAction::Remove(idx));
                                             }
-                                            if ui.small_button("▼").clicked() {
+                                            if ui.small_button("v").clicked() {
                                                 action = Some(QueueAction::Down(idx));
                                             }
-                                            if ui.small_button("▲").clicked() {
+                                            if ui.small_button("^").clicked() {
                                                 action = Some(QueueAction::Up(idx));
                                             }
                                         },
