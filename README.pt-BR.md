@@ -14,7 +14,7 @@
 
 _Entre ao vivo pela VPN em um clique — mixer DSP em tempo real, encoder MP3,<br>buscador fuzzy instantâneo e transição automática com o Auto-DJ._
 
-[English](README.md) · **Português**
+[English](README.md) · **Português** · [Español](README.es.md) · [Italiano](README.it.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [中文](README.zh-CN.md) · [Русский](README.ru.md)
 
 </div>
 

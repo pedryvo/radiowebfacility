@@ -14,7 +14,7 @@
 
 _Go live over VPN in one click — real-time DSP mixer, MP3 encoder,<br>instant fuzzy library, and seamless Auto-DJ handoff._
 
-**English** · [Português](README.pt-BR.md)
+**English** · [Português](README.pt-BR.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [中文](README.zh-CN.md) · [Русский](README.ru.md)
 
 </div>
 
