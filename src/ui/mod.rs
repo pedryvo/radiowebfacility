@@ -1,15 +1,83 @@
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Shadow, Stroke, Vec2};
 
-pub const BG_CANVAS: Color32 = Color32::from_rgb(238, 241, 246);
-pub const BG_CARD: Color32 = Color32::from_rgb(252, 253, 255);
+pub const BG_CANVAS: Color32 = Color32::from_rgb(236, 240, 245);
+pub const BG_CARD: Color32 = Color32::from_rgb(255, 255, 255);
 pub const BG_SUBCARD: Color32 = Color32::from_rgb(248, 250, 252);
 pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(218, 224, 232);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(30, 41, 59);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(100, 116, 139);
+pub const ACCENT_BLUE: Color32 = Color32::from_rgb(37, 99, 235);
+
+#[derive(Clone, Copy)]
+pub enum VectorIcon {
+    Search,
+    Folder,
+    AudioNote,
+    Gear,
+    Refresh,
+    Prev,
+    Stop,
+    Next,
+    Shuffle,
+    Repeat,
+    Up,
+    Down,
+    Close,
+    Plus,
+}
+
+pub fn configure_studio_style(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::light();
+    visuals.panel_fill = BG_CANVAS;
+    visuals.window_fill = BG_CARD;
+    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.window_shadow = Shadow {
+        offset: [0, 4],
+        blur: 14,
+        spread: 0,
+        color: Color32::from_black_alpha(22),
+    };
+    visuals.widgets.noninteractive.bg_fill = BG_SUBCARD;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(241, 245, 249);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(241, 245, 249);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225));
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(226, 232, 240);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(226, 232, 240);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(148, 163, 184));
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+
+    visuals.widgets.active.bg_fill = Color32::from_rgb(219, 234, 254);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+
+    visuals.selection.bg_fill = Color32::from_rgb(219, 234, 254);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
+
+    let mut style = (*ctx.style()).clone();
+    style.visuals = visuals;
+    style.spacing.button_padding = Vec2::new(10.0, 5.0);
+    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+    ctx.set_style(style);
+}
 
 pub fn card_frame(_ui: &egui::Ui) -> egui::Frame {
     egui::Frame::new()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .corner_radius(CornerRadius::same(10))
+        .shadow(Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(14),
+        })
         .inner_margin(egui::Margin::same(12))
 }
 
@@ -26,6 +94,217 @@ pub fn draw_dot(ui: &mut egui::Ui, color: Color32, radius: f32) {
     let size = radius * 2.0 + 2.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     ui.painter().circle_filled(rect.center(), radius, color);
+}
+
+/// Ícone vetorial inline sem texto.
+pub fn inline_icon(ui: &mut egui::Ui, icon: VectorIcon, size: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_icon(ui.painter(), rect.center(), size * 0.72, icon, color);
+}
+
+/// Botão compacto com ícone vetorial.
+pub fn icon_button(
+    ui: &mut egui::Ui,
+    icon: VectorIcon,
+    size: f32,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let bg = if active {
+        Color32::from_rgb(219, 234, 254)
+    } else if response.hovered() {
+        Color32::from_rgb(226, 232, 240)
+    } else {
+        Color32::from_rgb(248, 250, 252)
+    };
+    let border = if active {
+        ACCENT_BLUE
+    } else {
+        Color32::from_rgb(203, 213, 225)
+    };
+    let fg = if active { ACCENT_BLUE } else { TEXT_PRIMARY };
+
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    paint_icon(ui.painter(), rect.center(), size * 0.48, icon, fg);
+    response.on_hover_text(tooltip)
+}
+
+fn paint_icon(painter: &egui::Painter, c: Pos2, r: f32, icon: VectorIcon, color: Color32) {
+    let stroke = Stroke::new(1.6_f32, color);
+    match icon {
+        VectorIcon::Search => {
+            let center = Pos2::new(c.x - r * 0.15, c.y - r * 0.15);
+            painter.circle_stroke(center, r * 0.45, stroke);
+            painter.line_segment(
+                [
+                    Pos2::new(center.x + r * 0.32, center.y + r * 0.32),
+                    Pos2::new(c.x + r * 0.65, c.y + r * 0.65),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::Folder => {
+            let box_rect =
+                Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.1), Vec2::new(r * 1.25, r * 0.9));
+            painter.rect_stroke(
+                box_rect,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(box_rect.left(), box_rect.top()),
+                    Pos2::new(box_rect.left() + r * 0.5, box_rect.top() - r * 0.2),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::AudioNote => {
+            painter.circle_filled(Pos2::new(c.x - r * 0.2, c.y + r * 0.35), r * 0.22, color);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y + r * 0.35),
+                    Pos2::new(c.x, c.y - r * 0.45),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - r * 0.45),
+                    Pos2::new(c.x + r * 0.4, c.y - r * 0.25),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::Gear => {
+            painter.circle_stroke(c, r * 0.42, stroke);
+            painter.circle_filled(c, r * 0.15, color);
+        }
+        VectorIcon::Refresh => {
+            painter.circle_stroke(c, r * 0.48, stroke);
+            let pts = vec![
+                Pos2::new(c.x + r * 0.2, c.y - r * 0.6),
+                Pos2::new(c.x + r * 0.6, c.y - r * 0.2),
+                Pos2::new(c.x + r * 0.15, c.y - r * 0.15),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        VectorIcon::Prev => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.45, c.y - r * 0.45),
+                    Pos2::new(c.x - r * 0.45, c.y + r * 0.45),
+                ],
+                stroke,
+            );
+            let pts = vec![
+                Pos2::new(c.x + r * 0.45, c.y - r * 0.45),
+                Pos2::new(c.x + r * 0.45, c.y + r * 0.45),
+                Pos2::new(c.x - r * 0.3, c.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        VectorIcon::Stop => {
+            let rect = Rect::from_center_size(c, Vec2::splat(r * 0.85));
+            painter.rect_filled(rect, CornerRadius::same(1), color);
+        }
+        VectorIcon::Next => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + r * 0.45, c.y - r * 0.45),
+                    Pos2::new(c.x + r * 0.45, c.y + r * 0.45),
+                ],
+                stroke,
+            );
+            let pts = vec![
+                Pos2::new(c.x - r * 0.45, c.y - r * 0.45),
+                Pos2::new(c.x - r * 0.45, c.y + r * 0.45),
+                Pos2::new(c.x + r * 0.3, c.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        VectorIcon::Shuffle => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.55, c.y - r * 0.35),
+                    Pos2::new(c.x + r * 0.55, c.y + r * 0.35),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.55, c.y + r * 0.35),
+                    Pos2::new(c.x + r * 0.55, c.y - r * 0.35),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::Repeat => {
+            let rect = Rect::from_center_size(c, Vec2::new(r * 1.1, r * 0.7));
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(3),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        VectorIcon::Up => {
+            let pts = vec![
+                Pos2::new(c.x, c.y - r * 0.35),
+                Pos2::new(c.x - r * 0.45, c.y + r * 0.3),
+                Pos2::new(c.x + r * 0.45, c.y + r * 0.3),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        VectorIcon::Down => {
+            let pts = vec![
+                Pos2::new(c.x - r * 0.45, c.y - r * 0.3),
+                Pos2::new(c.x + r * 0.45, c.y - r * 0.3),
+                Pos2::new(c.x, c.y + r * 0.35),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        VectorIcon::Close => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.4, c.y - r * 0.4),
+                    Pos2::new(c.x + r * 0.4, c.y + r * 0.4),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + r * 0.4, c.y - r * 0.4),
+                    Pos2::new(c.x - r * 0.4, c.y + r * 0.4),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::Plus => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.45, c.y),
+                    Pos2::new(c.x + r * 0.45, c.y),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - r * 0.45),
+                    Pos2::new(c.x, c.y + r * 0.45),
+                ],
+                stroke,
+            );
+        }
+    }
 }
 
 /// Desenha um VU meter vertical segmentado em LED (verde -> amarelo -> vermelho).
@@ -113,7 +392,6 @@ pub fn vertical_fader(ui: &mut egui::Ui, value: &mut f32, height: f32) -> egui::
     let painter = ui.painter();
     let cx = rect.center().x;
 
-    // Marcações de escala laterais
     for tick in 0..=8 {
         let y = rect.top() + 10.0 + (tick as f32 / 8.0) * (height - 20.0);
         let tick_len = if tick % 2 == 0 { 5.0 } else { 3.0 };
@@ -127,7 +405,6 @@ pub fn vertical_fader(ui: &mut egui::Ui, value: &mut f32, height: f32) -> egui::
         );
     }
 
-    // Trilho central
     let track_rect = Rect::from_center_size(rect.center(), Vec2::new(4.0, height - 16.0));
     painter.rect_filled(
         track_rect,
@@ -135,7 +412,6 @@ pub fn vertical_fader(ui: &mut egui::Ui, value: &mut f32, height: f32) -> egui::
         Color32::from_rgb(188, 196, 208),
     );
 
-    // Knob do fader
     let thumb_y = rect.bottom() - 10.0 - (*value).clamp(0.0, 1.0) * (height - 20.0);
     let thumb_rect = Rect::from_center_size(Pos2::new(cx, thumb_y), Vec2::new(22.0, 14.0));
     painter.rect_filled(
@@ -211,7 +487,7 @@ pub fn toggle_pill(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     }
     let painter = ui.painter();
     let bg = if *on {
-        Color32::from_rgb(59, 130, 246)
+        ACCENT_BLUE
     } else {
         Color32::from_rgb(203, 213, 225)
     };
@@ -247,7 +523,7 @@ pub fn mini_waveform(ui: &mut egui::Ui, progress: f32, width: f32) {
         let y = rect.center().y - bar_h * 0.5;
         let bar_rect = Rect::from_min_size(egui::pos2(x, y), Vec2::new(bar_w, bar_h));
         let color = if i < played_bars {
-            Color32::from_rgb(59, 130, 246)
+            ACCENT_BLUE
         } else {
             Color32::from_rgb(203, 213, 225)
         };

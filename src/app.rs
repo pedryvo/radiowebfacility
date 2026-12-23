@@ -13,7 +13,8 @@ use crate::library::{
 };
 use crate::stream::{ConnectionState, StreamCommand, StreamTelemetry};
 use crate::ui::{
-    BG_CANVAS, card_frame, draw_dot, horizontal_led_vu, mini_waveform, play_pause_circle_button,
+    ACCENT_BLUE, BG_CANVAS, TEXT_MUTED, VectorIcon, card_frame, configure_studio_style, draw_dot,
+    horizontal_led_vu, icon_button, inline_icon, mini_waveform, play_pause_circle_button,
     sub_card_frame, toggle_pill, vertical_fader, vertical_led_vu,
 };
 
@@ -32,6 +33,7 @@ pub struct WebRadioApp {
     last_finished_seq: u64,
 
     show_settings: bool,
+    style_applied: bool,
     available_mics: Vec<String>,
     available_outputs: Vec<String>,
 }
@@ -60,6 +62,7 @@ impl WebRadioApp {
             playlist: PlaylistQueue::default(),
             last_finished_seq: 0,
             show_settings: false,
+            style_applied: false,
             available_mics,
             available_outputs,
         }
@@ -136,11 +139,10 @@ impl eframe::App for WebRadioApp {
 
         let telemetry_snapshot = self.stream_telemetry.lock().unwrap().clone();
 
-        // Tema claro fiel ao layout do Web Rádio Studio
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = BG_CANVAS;
-        visuals.window_fill = Color32::from_rgb(252, 253, 255);
-        ctx.set_visuals(visuals);
+        if !self.style_applied {
+            configure_studio_style(ctx);
+            self.style_applied = true;
+        }
 
         // TOP BAR
         egui::TopBottomPanel::top("top_bar")
@@ -161,7 +163,15 @@ impl eframe::App for WebRadioApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Config").clicked() {
+                        if icon_button(
+                            ui,
+                            VectorIcon::Gear,
+                            26.0,
+                            self.show_settings,
+                            "Configurações",
+                        )
+                        .clicked()
+                        {
                             self.show_settings = !self.show_settings;
                         }
 
@@ -481,6 +491,7 @@ impl eframe::App for WebRadioApp {
             )
             .show(ctx, |ui| {
                 // Card Superior: NAVEGADOR DE ARQUIVOS / FUZZY FINDER
+                let browser_scroll_h = (ui.available_height() * 0.28).clamp(130.0, 220.0);
                 card_frame(ui).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
@@ -489,22 +500,41 @@ impl eframe::App for WebRadioApp {
                                 .size(13.5),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("↻ Atualizar").clicked() {
+                            if icon_button(
+                                ui,
+                                VectorIcon::Refresh,
+                                24.0,
+                                false,
+                                "Atualizar biblioteca",
+                            )
+                            .clicked()
+                            {
                                 self.rescan_library();
                             }
                         });
                     });
                     ui.add_space(6.0);
 
-                    let search_resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .desired_width(ui.available_width())
-                            .hint_text("Buscar música, artista ou pasta... (Ctrl + P)"),
-                    );
-                    if self.focus_search {
-                        search_resp.request_focus();
-                        self.focus_search = false;
-                    }
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(248, 250, 252))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                inline_icon(ui, VectorIcon::Search, 16.0, TEXT_MUTED);
+                                let search_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.search_query)
+                                        .frame(false)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("Buscar música, artista ou pasta... (Ctrl + P)"),
+                                );
+                                if self.focus_search {
+                                    search_resp.request_focus();
+                                    self.focus_search = false;
+                                }
+                            });
+                        });
 
                     ui.add_space(4.0);
                     // Breadcrumb clicável a partir da pasta raiz da biblioteca
@@ -536,7 +566,7 @@ impl eframe::App for WebRadioApp {
 
                     egui::ScrollArea::vertical()
                         .id_salt("browser_scroll")
-                        .max_height(190.0)
+                        .max_height(browser_scroll_h)
                         .show(ui, |ui| {
                             if self.search_query.trim().is_empty() {
                                 // Navegação por pasta atual: subpastas + arquivos da pasta
@@ -547,7 +577,7 @@ impl eframe::App for WebRadioApp {
                                         .and_then(|n| n.to_str())
                                         .unwrap_or("Pasta");
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("[Pasta]").small().weak());
+                                        inline_icon(ui, VectorIcon::Folder, 15.0, TEXT_MUTED);
                                         if ui.selectable_label(false, name).clicked() {
                                             enter_folder = Some(dir.clone());
                                         }
@@ -575,7 +605,7 @@ impl eframe::App for WebRadioApp {
 
                                 for track in folder_tracks {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("♪").weak());
+                                        inline_icon(ui, VectorIcon::AudioNote, 15.0, ACCENT_BLUE);
                                         if ui
                                             .selectable_label(false, &track.file_name)
                                             .double_clicked()
@@ -585,7 +615,15 @@ impl eframe::App for WebRadioApp {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui.small_button("+").clicked() {
+                                                if icon_button(
+                                                    ui,
+                                                    VectorIcon::Plus,
+                                                    20.0,
+                                                    false,
+                                                    "Adicionar à fila",
+                                                )
+                                                .clicked()
+                                                {
                                                     to_enqueue = Some(track.clone());
                                                 }
                                                 ui.label(
@@ -608,7 +646,7 @@ impl eframe::App for WebRadioApp {
                                 }
                                 for track in results.into_iter().take(150) {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new("♪").weak());
+                                        inline_icon(ui, VectorIcon::AudioNote, 15.0, ACCENT_BLUE);
                                         if ui
                                             .selectable_label(false, &track.file_name)
                                             .double_clicked()
@@ -618,7 +656,15 @@ impl eframe::App for WebRadioApp {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui.small_button("+").clicked() {
+                                                if icon_button(
+                                                    ui,
+                                                    VectorIcon::Plus,
+                                                    20.0,
+                                                    false,
+                                                    "Adicionar à fila",
+                                                )
+                                                .clicked()
+                                                {
                                                     to_enqueue = Some(track.clone());
                                                 }
                                                 ui.label(
@@ -689,8 +735,11 @@ impl eframe::App for WebRadioApp {
                         });
 
                         ui.add_space(16.0);
-                        // Controles de transporte
-                        if ui.button("|<").clicked() && self.playlist.previous().is_some() {
+                        // Controles de transporte vetoriais
+                        if icon_button(ui, VectorIcon::Prev, 28.0, false, "Faixa anterior")
+                            .clicked()
+                            && self.playlist.previous().is_some()
+                        {
                             self.play_current_track();
                         }
                         if play_pause_circle_button(ui, is_playing && !is_paused).clicked() {
@@ -700,14 +749,37 @@ impl eframe::App for WebRadioApp {
                                 self.play_current_track();
                             }
                         }
-                        if ui.button("[]").on_hover_text("Parar").clicked() {
+                        if icon_button(ui, VectorIcon::Stop, 28.0, false, "Parar").clicked() {
                             self.audio.stop_playback();
                         }
-                        if ui.button(">|").clicked() && self.playlist.advance().is_some() {
+                        if icon_button(ui, VectorIcon::Next, 28.0, false, "Próxima faixa")
+                            .clicked()
+                            && self.playlist.advance().is_some()
+                        {
                             self.play_current_track();
                         }
-                        ui.toggle_value(&mut self.playlist.shuffle, "Shuffle");
-                        ui.toggle_value(&mut self.playlist.repeat, "Repeat");
+                        if icon_button(
+                            ui,
+                            VectorIcon::Shuffle,
+                            28.0,
+                            self.playlist.shuffle,
+                            "Ordem aleatória",
+                        )
+                        .clicked()
+                        {
+                            self.playlist.shuffle = !self.playlist.shuffle;
+                        }
+                        if icon_button(
+                            ui,
+                            VectorIcon::Repeat,
+                            28.0,
+                            self.playlist.repeat,
+                            "Repetir fila",
+                        )
+                        .clicked()
+                        {
+                            self.playlist.repeat = !self.playlist.repeat;
+                        }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.vertical(|ui| {
@@ -760,13 +832,37 @@ impl eframe::App for WebRadioApp {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui.small_button("×").clicked() {
+                                            if icon_button(
+                                                ui,
+                                                VectorIcon::Close,
+                                                20.0,
+                                                false,
+                                                "Remover da fila",
+                                            )
+                                            .clicked()
+                                            {
                                                 action = Some(QueueAction::Remove(idx));
                                             }
-                                            if ui.small_button("v").clicked() {
+                                            if icon_button(
+                                                ui,
+                                                VectorIcon::Down,
+                                                20.0,
+                                                false,
+                                                "Mover para baixo",
+                                            )
+                                            .clicked()
+                                            {
                                                 action = Some(QueueAction::Down(idx));
                                             }
-                                            if ui.small_button("^").clicked() {
+                                            if icon_button(
+                                                ui,
+                                                VectorIcon::Up,
+                                                20.0,
+                                                false,
+                                                "Mover para cima",
+                                            )
+                                            .clicked()
+                                            {
                                                 action = Some(QueueAction::Up(idx));
                                             }
                                         },
